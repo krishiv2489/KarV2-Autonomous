@@ -30,8 +30,21 @@ echo "Disk /   : $(df -h --output=avail,pcent / | tail -n 1)"
 echo "Groups   : $(id -Gn)"
 
 if command -v vcgencmd >/dev/null 2>&1; then
-  THROT="$(vcgencmd get_throttled 2>/dev/null || echo unavailable)"
-  TEMP="$(vcgencmd measure_temp 2>/dev/null || echo unavailable)"
+  # vcgencmd may be installed while /dev/vcio is unavailable to the current
+  # user.  Preserve that distinction: an unavailable reading is not evidence
+  # of throttling and must not be reported as a non-zero throttle flag.
+  THROT_RAW="$(vcgencmd get_throttled 2>/dev/null || true)"
+  TEMP_RAW="$(vcgencmd measure_temp 2>/dev/null || true)"
+  if [[ "$THROT_RAW" =~ (0x[0-9a-fA-F]+) ]]; then
+    THROT="${BASH_REMATCH[1]}"
+  else
+    THROT="unavailable"
+  fi
+  if [[ "$TEMP_RAW" =~ (temp=[^[:space:]]+) ]]; then
+    TEMP="${BASH_REMATCH[1]}"
+  else
+    TEMP="unavailable"
+  fi
   echo "Pi Power : ${THROT} | Temp: ${TEMP}"
   if [[ "$THROT" != *"0x0" && "$THROT" != "unavailable" ]]; then
     echo "[WARN] Non-zero Pi throttled flags detected! Check 5V/5A PSU." >&2
@@ -51,7 +64,7 @@ fi
 export KARV2_REPO_ROOT="${REPO_ROOT}"
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"
 export ROS_AUTOMATIC_DISCOVERY_RANGE="${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}"
-export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}"
+export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
 EXTRA_ARGS=(doctor)
 if [[ "$JSON_MODE" -eq 1 ]]; then EXTRA_ARGS+=(--json); fi
 if [[ "$OFFLINE" -eq 1 ]]; then EXTRA_ARGS+=(--offline); fi

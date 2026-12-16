@@ -1,6 +1,6 @@
 # KarV2-Autonomous Project Status
 
-**Generated (UTC):** `2026-12-16T18:08:39Z`
+**Generated (UTC):** `2026-12-16T19:37:02Z`
 **Target Platform:** Raspberry Pi 5 (4 GB RAM, Ubuntu Server 24.04 ARM64, ROS 2 Jazzy) + ESP32S NodeMCU (`esp32` / ESP-WROOM-32) + Slamtec RPLIDAR A1M8 + MPU6500/MPU6050 IMU
 **Legacy Reference Checkpoint (read-only, unmodified):** `~/KarV2-Studio` @ `8ca379f` (working tree was already dirty; no target task edits were made there)
 
@@ -10,7 +10,7 @@
 - Rendered and visually inspected the supplied one-page course PDF. The draft profile records the observed `14 m x 10 m` overall field, `12 m x 8 m` active field, NAV STOP, static box, ramp/uneven terrain, STOP ACTION, and PARK/FINISH sequence; all coordinates and rule values remain explicitly unapproved until surveyed.
 - Audited the existing KarV2-Studio, KarV2-Control, and RoboFest-6.0-IGVC repositories read-only. No legacy repository was modified, stashed, reset, or overwritten.
 - Hardened the integrated target stack with an explicit live `physical_inhibit == RELEASED_RUN` autonomy gate, a shared `SupervisorStatus.physical_inhibit` contract, truthful UNKNOWN handling, complete detected-flash recovery snapshots before any authorized flash, and final PARK completion bookkeeping.
-- No Raspberry Pi, ESP32, RPLIDAR, or powered motor hardware was attached. No firmware was flashed and no wheel or motor actuation was performed.
+- The Raspberry Pi 5 target was verified over SSH as `krishiv-pi` (`aarch64`, Ubuntu 24.04.5, ROS 2 Jazzy). No ESP32, RPLIDAR, motor-power circuit, or powered wheel hardware was attached. No firmware was flashed and no physical wheel or motor actuation was performed.
 
 ---
 
@@ -19,11 +19,20 @@
 - **Development Host:** Linux x86_64 (`Python 3.14.2` host, containerized Jazzy/IDF builds)
 - **ROS 2 Build/Test Runtime:** `karv2-robotics-jazzy:runtime` (ROS 2 Jazzy + Nav2 + `slam_toolbox` + `robot_localization` + `xacro`)
 - **ESP32 Toolchain Container:** `espressif/idf:v5.5.7` (ESP-IDF 5.5, `xtensa-esp32-elf-gcc 14.4.0`, `esptool v4.14.0`, `IDF_COMPONENT_MANAGER=0`)
-- **micro-ROS Agent Container (for Pi/host runtime):** `microros/micro-ros-agent:jazzy`
+- **micro-ROS Agent target:** native Jazzy Agent under `/home/krishiv/uros_ws`; source setup reached the official Agent workspace, but the build is pending the explicitly privileged OS packages `flex`, `bison`, `libncurses-dev`, and `clang-tidy`.
 - **Pinned External Sources:**
   - `Slamtec/sllidar_ros2`: `34300099fadfc772965962dec837bf436706188f` (`ros_ws/src/sllidar_ros2`)
   - `micro-ROS/micro_ros_espidf_component` (`jazzy`): `5cd71f525eedc1e59a48e3a12184ba75b60b05b7` (`firmware/components/micro_ros_espidf_component`)
-- **Physical Hardware Attached During Current Verification:** None (`serial_devices: []` — no ESP32, RPLIDAR, or Raspberry Pi 5 connected; no flash or motor actuation performed).
+- **Physical Hardware Attached During Current Verification:** ESP32/RPLIDAR/motor hardware none (`serial_devices: []`). The Pi 5 target itself was reachable and software-verified; no flash or motor actuation was performed.
+
+### C. Raspberry Pi 5 ARM64 Target Preflight
+
+- SSH target: `karv2` / `krishiv-pi`, 4 Cortex-A76 CPUs, 3.9 GiB RAM, 3.5 GiB available at inspection, no swap, 7.57 GiB free on `/`.
+- OS/runtime: Ubuntu 24.04.5, kernel `6.8.0-1068-raspi`, `aarch64`, `/opt/ros/jazzy` present, `rmw_fastrtps_cpp` installed and selected by the deployed scripts.
+- Native deployment/build: `scripts/deploy_pi.sh`, pinned `sllidar_ros2` import, `./scripts/build_all.sh --mode ros --workers 2` — `Summary: 7 packages finished`.
+- Native test result: 20 selected ROS tests, 0 errors, 0 failures, 0 skipped on the Pi.
+- Target doctor: PASS for profile/disk/serial preflight; no persistent serial adapters; `ppr_calibrated=false` and the draft mission remains blocked. `vcgencmd` is installed but `/dev/vcio` is inaccessible to the user, therefore power/temperature are recorded as `unavailable`, not inferred.
+- `micro_ros_agent` and `micro_ros_setup` are not installed in the system ROS environment. The non-privileged source setup cloned `micro_ros_setup` and Agent sources, then stopped at rosdep because `sudo apt-get install flex bison libncurses-dev clang-tidy` requires explicit operator authorization.
 
 ---
 
@@ -63,11 +72,12 @@ All 7 packages built and installed cleanly in `ros_ws/install/`:
 
 - **Shell Script Syntax (`bash -n scripts/*.sh`):** `PASS`
 - **Firmware Pure-C Core (`gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined`):** `PASS` (`artifacts/test_control_core`) — covers boot safe state, watchdog, reversal deadtime, `STOP` latch precedence, PID closed-loop/slew, encoder uncalibrated guard, dual-slot NVS CRC encode/decode.
-- **ROS 2 Jazzy Unit & Config Tests (`colcon test` across all KarV2 packages):** `PASS` in report `artifacts/test_reports/20261216T180839Z` (`Summary: 20 tests, 0 errors, 0 failures, 0 skipped` across ctest/pytest runners — `karv2_base`: 5, `karv2_bringup`: 2 + ctest wrapper, `karv2_description`: 2 + ctest wrapper, `karv2_mission`: 4, `karv2_tools`: 5).
+- **ROS 2 Jazzy Unit & Config Tests (`colcon test` across all KarV2 packages):** `PASS` in report `artifacts/test_reports/20261216T192910Z` (`Summary: 20 tests, 0 errors, 0 failures, 0 skipped` across ctest/pytest runners — `karv2_base`: 5, `karv2_bringup`: 2 + ctest wrapper, `karv2_description`: 2 + ctest wrapper, `karv2_mission`: 4, `karv2_tools`: 5).
 - **Offline Doctor Gate Validation (`./scripts/doctor.sh --offline --json`):** `PASS` (cleanly fails closed for missing physical `/dev/ttyUSB*` and uncalibrated `PPR = [0,0,0,0]`, and keeps `mission_igvc_draft.yaml` blocked for live runs).
 - **17-Node Full-Stack Simulation Bringup (`tests/test_e2e_sim_bringup.py` launching `karv2_bringup.launch.py mode:=sim allow_sim_draft:=true`):** `PASS` — verifies DISARMED boot, full `map -> odom -> base_footprint -> base_link -> laser/imu_link` TF chain, all Nav2 localization & navigation lifecycle servers active, operator `CMD_START` arming + Nav2 progression (`start_x=1.50 -> progressed_x=1.85`), and `CMD_ABORT` -> `STATE_STOP_LATCHED`.
 - **Mapping Lifecycle, Live CLI & Fault-Injection E2E (`tests/test_e2e_mapping_and_faults.py`):** `PASS` — verifies `mode:=mapping` (`slam_toolbox` `active [3]`, `/map` published, `map -> base_footprint` TF ready), mission TF-loss pose-trust rejection despite recent `/amcl_pose`, live `karv2 status` / `mission status` / `mission start` / `stop` / `clear` / `arm` CLI roundtrips, and finite-Twist `NaN` rejection on `/cmd_vel_safe`.
-- **Full 8-Checkpoint Simulation Course Verification (`tests/test_e2e_full_course.py`, stage 7 of `./scripts/test_all.sh`):** `PASS` — autonomously completed `START -> NAV_STOP -> DWELL_1 -> AVOID_BOX -> TERRAIN -> TURN -> STOP_ACTION -> DWELL_2 -> PARK -> STATE_DONE` (`315.0 s`) with `8/8` checkpoints, final PARK bookkeeping `step_index=8`, and supervisor returning to `armed=False`, `STATE_STOP_LATCHED`.
+- **Full 8-Checkpoint Simulation Course Verification (`tests/test_e2e_full_course.py`, stage 7 of `./scripts/test_all.sh`):** `PASS` — autonomously completed `START -> NAV_STOP -> DWELL_1 -> AVOID_BOX -> TERRAIN -> TURN -> STOP_ACTION -> DWELL_2 -> PARK -> STATE_DONE` (`313.4 s`) with `8/8` checkpoints, final PARK bookkeeping `step_index=8`, and supervisor returning to `armed=False`, `STATE_STOP_LATCHED`.
+- **Pi 5 ARM64 Native Simulation E2E:** `PASS` — the Pi-native `test_e2e_sim_bringup.py`, mapping/fault suite, and a clean full-course run completed; the final full course reported `8/8`, `elapsed=313.1s`, `PARK/DONE + STOP_LATCHED`. The test domain was isolated and no stale simulation processes remained afterward.
 - **Live Competition Mission Draft Safety:** `config/mission_igvc_draft.yaml` retains `approved: false` and explicit `rules_confirmation` `null`/`"unconfirmed"` fields; live mode rejects execution until field-surveyed and rule-confirmed.
 
 ---
@@ -76,7 +86,7 @@ All 7 packages built and installed cleanly in `ros_ws/install/`:
 
 | Gate | Status | Notes / Blocking Requirements |
 |---|---|---|
-| **G0** | `PASS (Host)` / `PENDING (Pi)` | Legacy repos untouched; pinned vendor SHAs verified; requires Pi 5 target check (`./scripts/doctor.sh`) |
+| **G0** | `PASS (Host + Pi software preflight)` / `PENDING (physical wiring/Agent)` | Legacy repos untouched; pinned vendor SHA and native Pi OS/ROS/storage/serial checks verified; native micro-ROS Agent is pending explicitly privileged dependencies |
 | **G1** | `PASS` | Firmware (`karv2_autonomous_mcu.bin`), ROS 2 workspace, unit tests, and 17-node E2E sim verified |
 | **G2** | `NOT RUN` | Blocked on physical Pi 5 + ESP32 + RPLIDAR A1M8 wiring & authorized flash (`scripts/flash_esp32.sh`) |
 | **G3** | `NOT RUN` | Blocked on lifted chassis bench test + independent physical motor cutoff & no-restart verification |
@@ -94,4 +104,4 @@ All 7 packages built and installed cleanly in `ros_ws/install/`:
 2. Live ROS execution of `karv2_mission/stop_sign_detector` camera node (`ENABLE_VISION`): red-octagon detection is unit-tested against synthetic OpenCV images, but live camera topic streaming against real competition signage has not been run.
 3. Real-hardware `micro_ros_agent` serial framing at `460800` baud against ESP32S CP2102/CH340 USB-UART bridge has not been executed (`sim_mcu_node` was used in simulation).
 4. Physical `sllidar_ros2` A1M8 serial scan ingestion and physical wheel/IMU/PCNT/LEDC hardware tests (`G2`–`G8`) remain unexecuted (`NOT RUN`).
-5. Raspberry Pi 5 ARM64 deployment (`./scripts/bootstrap_pi.sh`, `./scripts/deploy_pi.sh`, ARM64 `colcon build`, and `systemd` unit startup) awaits Pi 5 target hardware access.
+5. Raspberry Pi 5 ARM64 deployment, native build, native ROS tests, doctor, simulation bringup, mapping/fault E2E, and clean full-course simulation are verified. `bootstrap_pi.sh` privileged installation, native micro-ROS Agent completion, udev rules, systemd unit startup, and physical serial ownership remain pending.

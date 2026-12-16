@@ -131,7 +131,9 @@ def _cmd_status(args: argparse.Namespace) -> int:
     from .ros_client import KarV2RosClient
     cli = KarV2RosClient()
     try:
-        time.sleep(0.8)
+        deadline = time.monotonic() + 2.0
+        while cli.snapshot()["mcu_status"] is None and time.monotonic() < deadline:
+            time.sleep(0.05)
         snap = cli.snapshot()
         ms = snap["mcu_status"]
         ws = snap["wheel_state"]
@@ -566,7 +568,9 @@ def _cmd_mission(args: argparse.Namespace) -> int:
     from .ros_client import KarV2RosClient
     cli = KarV2RosClient()
     try:
-        time.sleep(0.5)
+        deadline = time.monotonic() + 2.0
+        while cli.snapshot()["mission_status"] is None and time.monotonic() < deadline:
+            time.sleep(0.05)
         if args.mis_cmd == "status":
             ms = cli.snapshot()["mission_status"]
             if ms is None:

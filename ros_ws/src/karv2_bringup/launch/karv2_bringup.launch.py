@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
@@ -289,6 +289,21 @@ def generate_launch_description() -> LaunchDescription:
         ],
     )
 
+    # On a 4 GiB Pi 5, starting all Nav2 lifecycle nodes and the simulated/live
+    # sensor graph in the same launch turn can make the lifecycle manager send
+    # its first change_state request before the TF and map services are ready.
+    # A short deterministic delay keeps startup fail-closed while avoiding a
+    # transient service timeout during normal bringup.  The Node conditions
+    # still prevent either manager from starting in bench/mapping modes.
+    lifecycle_localization_start = TimerAction(
+        period=2.0,
+        actions=[lifecycle_localization],
+    )
+    lifecycle_navigation_start = TimerAction(
+        period=4.0,
+        actions=[lifecycle_navigation],
+    )
+
     mission_node = Node(
         package="karv2_mission",
         executable="karv2_mission_node",
@@ -303,6 +318,14 @@ def generate_launch_description() -> LaunchDescription:
                 "allow_sim_draft": ParameterValue(LaunchConfiguration("allow_sim_draft"), value_type=bool),
             }
         ],
+    )
+
+    # Create the mission ActionClient after Nav2 has had time to create and
+    # activate navigate_to_pose.  The base supervisor and all safety gates
+    # start immediately; this only delays mission self-check publication.
+    mission_start = TimerAction(
+        period=10.0,
+        actions=[mission_node],
     )
 
     stop_sign_node = Node(
@@ -347,7 +370,7 @@ def generate_launch_description() -> LaunchDescription:
             slam_node,
             map_server,
             amcl,
-            lifecycle_localization,
+            lifecycle_localization_start,
             controller_server,
             smoother_server,
             planner_server,
@@ -356,8 +379,8 @@ def generate_launch_description() -> LaunchDescription:
             waypoint_follower,
             velocity_smoother,
             collision_monitor,
-            lifecycle_navigation,
-            mission_node,
+            lifecycle_navigation_start,
+            mission_start,
             stop_sign_node,
             rviz,
         ]

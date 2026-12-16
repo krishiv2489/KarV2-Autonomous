@@ -83,7 +83,7 @@ run_cmd sudo apt-get install -y --no-install-recommends \
   ros-jazzy-tf2-tools \
   ros-jazzy-rosbag2 \
   ros-jazzy-diagnostic-updater \
-  ros-jazzy-rmw-cyclonedds-cpp \
+  ros-jazzy-rmw-fastrtps-cpp \
   ros-jazzy-cv-bridge \
   python3-colcon-common-extensions \
   python3-rosdep \

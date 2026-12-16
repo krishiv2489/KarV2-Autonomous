@@ -27,7 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def main() -> int:
-    os.environ["ROS_DOMAIN_ID"] = "44"
+    os.environ["ROS_DOMAIN_ID"] = os.environ.get("KARV2_E2E_DOMAIN", "44")
     os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
     env = os.environ.copy()
     cmd = [

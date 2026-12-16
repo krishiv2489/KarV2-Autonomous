@@ -15,7 +15,18 @@ mkdir -p "${REPORT_DIR}"
 
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"
 export ROS_AUTOMATIC_DISCOVERY_RANGE="${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}"
-export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}"
+# The native Pi image is verified with Fast DDS.  The containerized Jazzy
+# regression image is verified with Cyclone DDS; select by execution surface
+# unless the operator explicitly supplies RMW_IMPLEMENTATION.
+if [[ -z "${RMW_IMPLEMENTATION:-}" ]]; then
+  if [[ -f /opt/ros/jazzy/setup.bash ]]; then
+    export RMW_IMPLEMENTATION="rmw_fastrtps_cpp"
+  else
+    export RMW_IMPLEMENTATION="rmw_cyclonedds_cpp"
+  fi
+else
+  export RMW_IMPLEMENTATION
+fi
 
 echo "=== 1. Shell script syntax checks ==="
 for s in "${REPO_ROOT}/scripts/"*.sh; do

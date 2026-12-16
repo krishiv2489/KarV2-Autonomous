@@ -227,6 +227,7 @@ class KarV2RosClient:
                 max_duty_pct=max_duty_pct,
                 max_rpm=max_rpm,
             ),
+            timeout_s=3.0,
         )
 
     def mission_command(self, *, command: int, confirm_approved: bool = False) -> MissionCommand.Response | None:
