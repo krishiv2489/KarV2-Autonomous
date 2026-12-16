@@ -1,0 +1,9 @@
+uint32 request_id
+bool latch_stop
+bool clear_latch_and_fault
+---
+bool accepted
+uint8 state
+uint32 request_id
+uint32 fault_flags
+uint64 boot_id

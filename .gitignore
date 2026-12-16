@@ -1,0 +1,38 @@
+# Build & tool artifacts
+artifacts/
+tmp/
+ros_ws/build/
+ros_ws/install/
+ros_ws/log/
+ros_ws/src/sllidar_ros2/
+firmware/build/
+firmware/managed_components/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/dependencies.lock
+firmware/components/micro_ros_espidf_component/
+
+# Local private configs / credentials (never commit)
+config/local/
+*.local.yaml
+*.local.h
+*.secret*
+
+# Python & IDE
+.venv/
+**/.venv/
+**/__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+**/.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store

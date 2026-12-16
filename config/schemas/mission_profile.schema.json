@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KarV2 Mission Profile Schema",
+  "type": "object",
+  "required": ["metadata", "field", "rules_confirmation", "zones", "checkpoints", "limits"],
+  "properties": {
+    "metadata": {
+      "type": "object",
+      "required": ["schema_version", "profile_name", "revision", "approved", "origin"],
+      "properties": {
+        "schema_version": {"type": "integer", "const": 1},
+        "profile_name": {"type": "string", "minLength": 1},
+        "revision": {"type": "integer", "minimum": 1},
+        "approved": {"type": "boolean"},
+        "origin": {"type": "string", "enum": ["draft_diagram_visual", "surveyed_field"]},
+        "source_document": {"type": "string"}
+      }
+    },
+    "field": {"type": "object"},
+    "rules_confirmation": {"type": "object"},
+    "zones": {"type": "object"},
+    "checkpoints": {"type": "array", "minItems": 1},
+    "limits": {"type": "object"}
+  }
+}

@@ -1,0 +1,15 @@
+uint8 ACTION_DISARM = 0
+uint8 ACTION_ARM_BENCH_DUTY = 1
+uint8 ACTION_ARM_AUTONOMY_RPM = 2
+uint8 ACTION_STOP_LATCH = 3
+uint8 ACTION_CLEAR_LATCH_AND_FAULT = 4
+
+uint8 action
+uint8 owner_id
+int16 max_duty_pct
+float32 max_rpm
+---
+bool accepted
+uint8 gate_reason
+uint8 mcu_state
+uint32 session_id

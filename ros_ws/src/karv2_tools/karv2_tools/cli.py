@@ -1,0 +1,764 @@
+"""Headless CLI and Textual TUI launcher for KarV2-Autonomous."""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import datetime as dt
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from karv2_base.config_loader import (
+    diff_profiles,
+    load_and_validate_robot_profile,
+    save_robot_profile_with_backup,
+    validate_mission_profile,
+)
+from karv2_interfaces.msg import WheelCommand
+from karv2_interfaces.srv import McuConfig, McuWheelTest, MissionCommand, SupervisorArm
+
+from .calibration_math import (
+    analyze_step_response,
+    compute_effective_track_from_rotation,
+    compute_imu_calibration,
+    compute_ppr_from_samples,
+    compute_wheel_diameter_from_roll,
+)
+
+WHEEL_NAMES = ("FL", "FR", "RL", "RR")
+
+
+def _default_repo_root() -> Path:
+    env = os.environ.get("KARV2_REPO_ROOT")
+    if env:
+        return Path(env)
+    cwd = Path.cwd()
+    if (cwd / "config" / "robot_profile.yaml").is_file():
+        return cwd
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        if (parent / "config" / "robot_profile.yaml").is_file():
+            return parent
+    return cwd
+
+
+def _robot_profile_path(args: argparse.Namespace) -> Path:
+    return Path(args.robot_profile) if getattr(args, "robot_profile", None) else (_default_repo_root() / "config" / "robot_profile.yaml")
+
+
+def _mission_profile_path(args: argparse.Namespace) -> Path:
+    return Path(args.mission_profile) if getattr(args, "mission_profile", None) else (_default_repo_root() / "config" / "mission_igvc_draft.yaml")
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    root = _default_repo_root()
+    rpath = _robot_profile_path(args)
+    mpath = _mission_profile_path(args)
+
+    report: dict[str, Any] = {
+        "repo_root": str(root),
+        "robot_profile": str(rpath),
+        "mission_profile": str(mpath),
+        "checks": {},
+    }
+
+    try:
+        _, summary = load_and_validate_robot_profile(rpath)
+        report["checks"]["robot_profile"] = {
+            "ok": True,
+            "revision": summary.revision,
+            "ppr_calibrated": summary.ppr_calibrated,
+            "provisional_count": len(summary.provisional_fields),
+        }
+    except Exception as exc:
+        report["checks"]["robot_profile"] = {"ok": False, "error": str(exc)}
+
+    try:
+        _, issues = validate_mission_profile(mpath, require_approved_for_live=True)
+        report["checks"]["mission_profile_live_ready"] = {"ok": len(issues) == 0, "blocking_issues": issues}
+    except Exception as exc:
+        report["checks"]["mission_profile_live_ready"] = {"ok": False, "error": str(exc)}
+
+    disk = shutil.disk_usage(root)
+    free_gb = disk.free / (1024 ** 3)
+    report["checks"]["disk_free_gb"] = {"free_gb": round(free_gb, 2), "ok": free_gb >= 1.0}
+
+    serial_links = []
+    for p in ("/dev/karv2_esp32", "/dev/karv2_rplidar"):
+        if Path(p).exists():
+            serial_links.append(p)
+    by_id = sorted(str(x) for x in Path("/dev/serial/by-id").glob("*")) if Path("/dev/serial/by-id").is_dir() else []
+    report["checks"]["serial_devices"] = {"karv2_symlinks": serial_links, "by_id": by_id}
+
+    if not args.offline:
+        from .ros_client import KarV2RosClient
+        cli = KarV2RosClient()
+        try:
+            time.sleep(1.0)
+            snap = cli.snapshot()
+            ms = snap["mcu_status"]
+            sup = snap["sup_status"]
+            sc = snap["scan"]
+            report["checks"]["ros_live"] = {
+                "mcu_online": ms is not None and (snap["mcu_age_s"] or 99) < 2.0,
+                "mcu_state": int(ms.state) if ms else None,
+                "mcu_ppr_calibrated": bool(ms.ppr_calibrated) if ms else None,
+                "mcu_fault_flags": int(ms.fault_flags) if ms else None,
+                "supervisor_online": sup is not None and (snap["sup_age_s"] or 99) < 2.0,
+                "scan_online": sc is not None and (snap["scan_age_s"] or 99) < 1.5,
+                "tf_ready": bool(sup.tf_ready) if sup else None,
+            }
+        finally:
+            cli.close(release_manual_motion=False)
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print("=== KarV2 Doctor Report ===")
+        print(json.dumps(report, indent=2))
+    ok = report["checks"]["robot_profile"]["ok"] and report["checks"]["disk_free_gb"]["ok"]
+    return 0 if ok else 1
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    from .ros_client import KarV2RosClient
+    cli = KarV2RosClient()
+    try:
+        time.sleep(0.8)
+        snap = cli.snapshot()
+        ms = snap["mcu_status"]
+        ws = snap["wheel_state"]
+        sup = snap["sup_status"]
+        mis = snap["mission_status"]
+        payload = {
+            "mcu_online": ms is not None,
+            "mcu_state": int(ms.state) if ms else None,
+            "mcu_config_rev": int(ms.config_rev) if ms else None,
+            "mcu_ppr_calibrated": bool(ms.ppr_calibrated) if ms else None,
+            "mcu_fault_flags": int(ms.fault_flags) if ms else None,
+            "physical_inhibit": int(ms.physical_inhibit) if ms else None,
+            "wheel_counts": [int(x) for x in ws.encoder_count] if ws else None,
+            "wheel_rpm": [round(float(x), 2) for x in ws.measured_rpm] if ws else None,
+            "supervisor_armed": bool(sup.armed) if sup else None,
+            "supervisor_gate_reason": int(sup.gate_reason) if sup else None,
+            "mission_state": int(mis.state) if mis else None,
+            "mission_step": f"{int(mis.step_index)}/{int(mis.total_steps)}" if mis else None,
+        }
+        print(json.dumps(payload, indent=2))
+        return 0 if ms is not None else 1
+    finally:
+        cli.close(release_manual_motion=False)
+
+
+def _cmd_stop(args: argparse.Namespace) -> int:
+    from .ros_client import KarV2RosClient
+    cli = KarV2RosClient()
+    try:
+        time.sleep(0.4)
+        res = cli.stop_all(abort_mission=True)
+        print(json.dumps({"stop_requested": True, "acks": res}, indent=2))
+        return 0
+    finally:
+        cli.close(release_manual_motion=False)
+
+
+def _cmd_clear(args: argparse.Namespace) -> int:
+    from .ros_client import KarV2RosClient
+    cli = KarV2RosClient()
+    try:
+        time.sleep(0.4)
+        res = cli.clear_stop_and_fault()
+        if res is None:
+            print("ERROR: supervisor/mcu clear service unavailable", file=sys.stderr)
+            return 1
+        accepted = bool(getattr(res, "accepted", False))
+        payload = {
+            "accepted": accepted,
+            "mcu_state": int(getattr(res, "mcu_state", getattr(res, "state", 0))),
+            "gate_reason": int(getattr(res, "gate_reason", 0)),
+        }
+        print(json.dumps(payload, indent=2))
+        return 0 if accepted else 1
+    finally:
+        cli.close(release_manual_motion=False)
+
+
+def _cmd_arm(args: argparse.Namespace) -> int:
+    from .ros_client import KarV2RosClient
+    if not args.confirm:
+        print("Refusing to arm without --confirm flag.", file=sys.stderr)
+        return 2
+    cli = KarV2RosClient()
+    try:
+        time.sleep(0.5)
+        action = (
+            SupervisorArm.Request.ACTION_ARM_AUTONOMY_RPM
+            if args.mode == "autonomy"
+            else SupervisorArm.Request.ACTION_ARM_BENCH_DUTY
+        )
+        owner = WheelCommand.OWNER_AUTONOMY if args.mode == "autonomy" else WheelCommand.OWNER_MANUAL_BENCH
+        res = cli.supervisor_arm(
+            action=action,
+            owner_id=owner,
+            max_duty_pct=args.max_duty,
+            max_rpm=args.max_rpm,
+        )
+        if res is None:
+            print("ERROR: supervisor/arm service unavailable", file=sys.stderr)
+            return 1
+        print(json.dumps({"accepted": bool(res.accepted), "gate_reason": int(res.gate_reason), "session_id": int(res.session_id)}))
+        return 0 if res.accepted else 1
+    finally:
+        cli.close(release_manual_motion=False)
+
+
+def _cmd_motor_test(args: argparse.Namespace) -> int:
+    from .ros_client import KarV2RosClient
+    mask_map = {"FL": 1, "FR": 2, "RL": 4, "RR": 8, "ALL": 15}
+    mask = mask_map[args.wheel.upper()]
+    if not args.cancel and not args.confirm:
+        print("ERROR: motor-test requires --confirm (wheels secured/lifted & physical cutoff ready).", file=sys.stderr)
+        return 2
+
+    cli = KarV2RosClient()
+
+    def _on_sig(signum, frame):
+        cli.wheel_test(wheel_mask=0, mode=1, duty_pct=0, target_rpm=0.0, duration_ms=50, cancel=True)
+        sys.exit(130)
+
+    signal.signal(signal.SIGINT, _on_sig)
+    signal.signal(signal.SIGTERM, _on_sig)
+    try:
+        time.sleep(0.5)
+        before = cli.snapshot()["wheel_state"]
+        start_counts = [int(x) for x in before.encoder_count] if before else [0, 0, 0, 0]
+        mode = McuWheelTest.Request.TEST_MODE_RPM if args.rpm is not None else McuWheelTest.Request.TEST_MODE_DUTY
+        res = cli.wheel_test(
+            wheel_mask=mask,
+            mode=mode,
+            duty_pct=args.duty,
+            target_rpm=args.rpm or 0.0,
+            duration_ms=args.duration_ms,
+            cancel=args.cancel,
+        )
+        if res is None or not res.accepted:
+            print(f"Motor test rejected/unavailable: {res}", file=sys.stderr)
+            return 1
+        if args.cancel:
+            print("Motor test cancelled.")
+            return 0
+        time.sleep(args.duration_ms / 1000.0 + 0.25)
+        after = cli.snapshot()["wheel_state"]
+        end_counts = [int(x) for x in after.encoder_count] if after else start_counts
+        deltas = [int(end_counts[i] - start_counts[i]) for i in range(4)]
+        print(json.dumps({"accepted": True, "wheel": args.wheel.upper(), "duration_ms": int(args.duration_ms), "encoder_deltas": deltas}, indent=2))
+        return 0
+    finally:
+        cli.close(release_manual_motion=True)
+
+
+def _sync_profile_to_mcu(cli, raw_profile: dict[str, Any]) -> bool:
+    cur = cli.read_mcu_config()
+    if cur is None or not cur.accepted:
+        return False
+    req = McuConfig.Request(
+        operation=McuConfig.Request.OP_COMMIT_NVS,
+        expected_config_rev=cur.config_rev,
+        encoder_ppr=[float(x) for x in raw_profile["wheels"]["encoder_ppr"]["value"]],
+        motor_invert=[int(x) for x in raw_profile["wheels"]["motor_invert"]["value"]],
+        pid_kp=[float(x) for x in raw_profile["wheels"]["pid_kp"]["value"]],
+        pid_ki=[float(x) for x in raw_profile["wheels"]["pid_ki"]["value"]],
+        pid_kd=[float(x) for x in raw_profile["wheels"]["pid_kd"]["value"]],
+        pid_ff=[float(x) for x in raw_profile["wheels"]["pid_ff"]["value"]],
+        max_duty_pct=int(raw_profile["mcu"]["max_duty_pct"]["value"]),
+        max_rpm=float(raw_profile["mcu"]["max_rpm"]["value"]),
+        watchdog_ms=int(raw_profile["mcu"]["watchdog_ms"]["value"]),
+        reversal_deadtime_ms=int(raw_profile["mcu"]["reversal_deadtime_ms"]["value"]),
+        stall_timeout_ms=int(raw_profile["mcu"]["stall_timeout_ms"]["value"]),
+        stall_min_delta_counts=int(raw_profile["mcu"]["stall_min_delta_counts"]["value"]),
+    )
+    res = cli.write_mcu_config(req)
+    return bool(res and res.accepted and res.persisted)
+
+
+def _cmd_calibrate(args: argparse.Namespace) -> int:
+    from .ros_client import KarV2RosClient
+    rpath = _robot_profile_path(args)
+    raw, summary = load_and_validate_robot_profile(rpath)
+    updated = copy.deepcopy(raw)
+    cli = KarV2RosClient()
+    try:
+        time.sleep(0.6)
+        if args.cal_cmd == "encoder":
+            if args.samples < 2:
+                print("ERROR: At least 2 samples are required for PPR calibration.", file=sys.stderr)
+                return 2
+            wheels_to_cal = list(range(4)) if args.wheel.upper() == "ALL" else [WHEEL_NAMES.index(args.wheel.upper())]
+            for idx in wheels_to_cal:
+                wname = WHEEL_NAMES[idx]
+                print(f"\n=== Encoder PPR Calibration: {wname} ({args.samples} samples) ===")
+                samples: list[tuple[int, int, float]] = []
+                for s_idx in range(args.samples):
+                    input(f"[{wname} sample {s_idx + 1}/{args.samples}] Mark wheel reference, ensure disarmed, press Enter to capture START count...")
+                    ws0 = cli.snapshot()["wheel_state"]
+                    if ws0 is None or not bool(ws0.encoder_valid[idx]):
+                        print(f"No valid /karv2/mcu/wheel_state encoder reading for {wname}!", file=sys.stderr)
+                        return 1
+                    c0 = int(ws0.encoder_count[idx])
+                    turns_txt = input(f"Rotate {wname} wheel manually (or run supervised spin) for exact turns, then enter turns count [default 1.0]: ").strip()
+                    try:
+                        turns = float(turns_txt) if turns_txt else 1.0
+                    except ValueError:
+                        print(f"Invalid turns value: {turns_txt!r}", file=sys.stderr)
+                        return 2
+                    ws1 = cli.snapshot()["wheel_state"]
+                    if ws1 is None or not bool(ws1.encoder_valid[idx]):
+                        print(f"Lost /karv2/mcu/wheel_state encoder reading for {wname}!", file=sys.stderr)
+                        return 1
+                    c1 = int(ws1.encoder_count[idx])
+                    print(f"  Captured delta={c1 - c0} counts over {turns} turns")
+                    samples.append((c0, c1, turns))
+                try:
+                    res = compute_ppr_from_samples(samples)
+                except ValueError as exc:
+                    print(f"ERROR: {exc}", file=sys.stderr)
+                    return 2
+                print(f"  Result {wname}: mean_ppr={res.mean_ppr:.2f}, spread={res.spread_pct:.2f}%")
+                if res.warning:
+                    print(f"  WARNING: {res.warning}")
+                updated["wheels"]["encoder_ppr"]["value"][idx] = round(res.mean_ppr, 3)
+            updated["wheels"]["encoder_ppr"]["origin"] = "measured"
+
+        elif args.cal_cmd == "invert":
+            inv_vals = list(updated["wheels"]["motor_invert"]["value"])
+            changed = False
+            for idx, key in enumerate(("fl", "fr", "rl", "rr")):
+                val = getattr(args, key)
+                if val is not None:
+                    inv_vals[idx] = int(val)
+                    changed = True
+            if not changed:
+                print(f"Current motor_invert (FL, FR, RL, RR): {inv_vals}")
+                return 0
+            updated["wheels"]["motor_invert"]["value"] = inv_vals
+            updated["wheels"]["motor_invert"]["origin"] = "measured"
+
+        elif args.cal_cmd == "imu":
+            print(f"Collecting stationary IMU samples for {args.duration_s:.1f}s (keep rover completely still)...")
+            with cli._lock:
+                cli.imu_samples.clear()
+            time.sleep(args.duration_s)
+            with cli._lock:
+                gyros = [tuple(float(x) for x in m.gyro_rad_s) for m in cli.imu_samples if m.valid]
+                accels = [tuple(float(x) for x in m.accel_m_s2) for m in cli.imu_samples if m.valid]
+            try:
+                res = compute_imu_calibration(gyros, accels)
+            except ValueError as exc:
+                print(f"ERROR: {exc}", file=sys.stderr)
+                return 1
+            print(json.dumps({
+                "samples": res.sample_count,
+                "gyro_bias_rad_s": [round(x, 6) for x in res.gyro_bias_rad_s],
+                "gravity_norm": round(res.gravity_norm_m_s2, 4),
+                "z_up_aligned": res.z_up_aligned,
+                "warnings": res.warnings,
+            }, indent=2))
+            updated["sensors"]["imu"]["gyro_bias_rad_s"]["value"] = [round(x, 6) for x in res.gyro_bias_rad_s]
+            updated["sensors"]["imu"]["gyro_bias_rad_s"]["origin"] = "measured"
+            updated["sensors"]["imu"]["gyro_variance_rad2_s2"]["value"] = round(max(res.gyro_variance_rad2_s2), 6)
+            updated["sensors"]["imu"]["gyro_variance_rad2_s2"]["origin"] = "measured"
+
+        elif args.cal_cmd == "geometry":
+            if args.measured_distance_m is None and args.turns is None:
+                print("Specify --measured-distance-m and/or --turns.", file=sys.stderr)
+                return 2
+            if args.measured_distance_m is not None:
+                ws0 = cli.snapshot()["wheel_state"]
+                if ws0 is None or not all(bool(x) for x in ws0.encoder_valid):
+                    print("No valid WheelState telemetry!", file=sys.stderr)
+                    return 1
+                c0 = list(ws0.encoder_count)
+                input(f"Roll rover straight forward exactly {args.measured_distance_m:.3f} m and press Enter...")
+                ws1 = cli.snapshot()["wheel_state"]
+                if ws1 is None or not all(bool(x) for x in ws1.encoder_valid):
+                    print("Lost WheelState telemetry!", file=sys.stderr)
+                    return 1
+                deltas = [int(ws1.encoder_count[i]) - int(c0[i]) for i in range(4)]
+                try:
+                    d_new = compute_wheel_diameter_from_roll(args.measured_distance_m, deltas, summary.encoder_ppr)
+                except ValueError as exc:
+                    print(f"ERROR: {exc}", file=sys.stderr)
+                    return 2
+                print(f"Calibrated wheel_diameter_m = {d_new:.5f} m (was {summary.wheel_diameter_m:.5f} m)")
+                updated["geometry"]["wheel_diameter_m"]["value"] = round(d_new, 5)
+                updated["geometry"]["wheel_diameter_m"]["origin"] = "measured"
+            if args.turns is not None:
+                ws0 = cli.snapshot()["wheel_state"]
+                if ws0 is None or not all(bool(x) for x in ws0.encoder_valid):
+                    print("No valid WheelState telemetry!", file=sys.stderr)
+                    return 1
+                c0 = list(ws0.encoder_count)
+                input(f"Rotate rover in-place exactly {args.turns:.2f} full CCW turns and press Enter...")
+                ws1 = cli.snapshot()["wheel_state"]
+                if ws1 is None or not all(bool(x) for x in ws1.encoder_valid):
+                    print("Lost WheelState telemetry!", file=sys.stderr)
+                    return 1
+                deltas = [abs(int(ws1.encoder_count[i]) - int(c0[i])) for i in range(4)]
+                try:
+                    b_new = compute_effective_track_from_rotation(deltas, summary.encoder_ppr, updated["geometry"]["wheel_diameter_m"]["value"], args.turns)
+                except ValueError as exc:
+                    print(f"ERROR: {exc}", file=sys.stderr)
+                    return 2
+                print(f"Calibrated effective_track_width_m = {b_new:.5f} m")
+                updated["geometry"]["effective_track_width_m"]["value"] = round(b_new, 5)
+                updated["geometry"]["effective_track_width_m"]["origin"] = "measured"
+
+        elif args.cal_cmd == "pid":
+            gain_updates = any(v is not None for v in (args.kp, args.ki, args.kd, args.ff))
+            if gain_updates:
+                indices = list(range(4)) if args.wheel.upper() == "ALL" else [WHEEL_NAMES.index(args.wheel.upper())]
+                for idx in indices:
+                    if args.kp is not None:
+                        updated["wheels"]["pid_kp"]["value"][idx] = round(float(args.kp), 4)
+                    if args.ki is not None:
+                        updated["wheels"]["pid_ki"]["value"][idx] = round(float(args.ki), 4)
+                    if args.kd is not None:
+                        updated["wheels"]["pid_kd"]["value"][idx] = round(float(args.kd), 4)
+                    if args.ff is not None:
+                        updated["wheels"]["pid_ff"]["value"][idx] = round(float(args.ff), 4)
+                for pkey, val in (("pid_kp", args.kp), ("pid_ki", args.ki), ("pid_kd", args.kd), ("pid_ff", args.ff)):
+                    if val is not None:
+                        updated["wheels"][pkey]["origin"] = "measured"
+
+            if args.run_test or not gain_updates:
+                if args.wheel.upper() == "ALL":
+                    print("PID step test requires a single wheel (--wheel FL|FR|RL|RR).", file=sys.stderr)
+                    return 2
+                if not args.confirm:
+                    print("PID step test requires --confirm (wheels lifted/secured).", file=sys.stderr)
+                    return 2
+                w_idx = WHEEL_NAMES.index(args.wheel.upper())
+                mask = 1 << w_idx
+                with cli._lock:
+                    cli.wheel_samples.clear()
+                t0 = time.monotonic()
+                res = cli.wheel_test(
+                    wheel_mask=mask,
+                    mode=McuWheelTest.Request.TEST_MODE_RPM,
+                    duty_pct=0,
+                    target_rpm=args.target_rpm,
+                    duration_ms=args.duration_ms,
+                )
+                if res is None or not res.accepted:
+                    print(f"PID step test rejected: {res}", file=sys.stderr)
+                    return 1
+                time.sleep(args.duration_ms / 1000.0 + 0.1)
+                with cli._lock:
+                    pts = [((m.mcu_stamp_us / 1e6), float(m.measured_rpm[w_idx])) for m in cli.wheel_samples if m.rpm_valid[w_idx]]
+                if len(pts) >= 5:
+                    metrics = analyze_step_response(pts, args.target_rpm)
+                    print(json.dumps({
+                        "wheel": args.wheel.upper(),
+                        "target_rpm": args.target_rpm,
+                        "steady_state_rpm": round(metrics.steady_state_rpm, 2),
+                        "overshoot_pct": round(metrics.overshoot_pct, 2),
+                        "rise_time_s": round(metrics.rise_time_s, 3) if metrics.rise_time_s else None,
+                        "elapsed_wall_s": round(time.monotonic() - t0, 2),
+                    }, indent=2))
+                else:
+                    print("Insufficient valid RPM samples captured during step test.", file=sys.stderr)
+                if not gain_updates:
+                    return 0
+
+        diffs = diff_profiles(raw, updated)
+        if not diffs:
+            print("No changes staged.")
+            return 0
+        print("\n=== Staged Profile Diff ===")
+        for k, old_v, new_v in diffs:
+            print(f"  {k}: {old_v} -> {new_v}")
+        if not args.yes:
+            ans = input("Commit changes to YAML (with backup) and MCU NVS? [y/N]: ").strip().lower()
+            if ans != "y":
+                print("Aborted without saving.")
+                return 1
+        updated["metadata"]["revision"] = int(raw["metadata"]["revision"]) + 1
+        updated["metadata"]["calibration_date"] = dt.datetime.now(dt.timezone.utc).isoformat()
+        backup = save_robot_profile_with_backup(rpath, updated)
+        print(f"Saved {rpath} (backup: {backup})")
+        if args.cal_cmd in {"encoder", "invert", "pid"}:
+            synced = _sync_profile_to_mcu(cli, updated)
+            print(f"MCU NVS commit: {'OK' if synced else 'FAILED/OFFLINE (run karv2 config sync-mcu later)'}")
+        return 0
+    finally:
+        cli.close(release_manual_motion=True)
+
+
+def _cmd_config(args: argparse.Namespace) -> int:
+    rpath = _robot_profile_path(args)
+    mpath = _mission_profile_path(args)
+    if args.cfg_cmd == "validate":
+        _, summary = load_and_validate_robot_profile(rpath)
+        _, issues = validate_mission_profile(mpath, require_approved_for_live=True)
+        print(json.dumps({
+            "robot_profile_valid": True,
+            "revision": summary.revision,
+            "ppr_calibrated": summary.ppr_calibrated,
+            "provisional_fields": list(summary.provisional_fields),
+            "mission_live_ready": len(issues) == 0,
+            "mission_blocking_issues": issues,
+        }, indent=2))
+        return 0
+    if args.cfg_cmd == "show":
+        print(rpath.read_text(encoding="utf-8"))
+        return 0
+    if args.cfg_cmd == "sync-mcu":
+        from .ros_client import KarV2RosClient
+        raw, _ = load_and_validate_robot_profile(rpath)
+        cli = KarV2RosClient()
+        try:
+            time.sleep(0.6)
+            ok = _sync_profile_to_mcu(cli, raw)
+            print(f"sync-mcu: {'PASS' if ok else 'FAIL'}")
+            return 0 if ok else 1
+        finally:
+            cli.close(release_manual_motion=False)
+    if args.cfg_cmd == "rollback":
+        src = Path(args.backup_file)
+        if not src.is_file():
+            print(f"Backup not found: {src}", file=sys.stderr)
+            return 1
+        load_and_validate_robot_profile(src)
+        shutil.copy2(src, rpath)
+        print(f"Rolled back {rpath} from {src}")
+        return 0
+    return 1
+
+
+def _cmd_map(args: argparse.Namespace) -> int:
+    maps_dir = _default_repo_root() / "maps"
+    maps_dir.mkdir(parents=True, exist_ok=True)
+    if args.map_cmd == "list":
+        for f in sorted(maps_dir.glob("*.yaml")):
+            print(f)
+        return 0
+    if args.map_cmd == "save":
+        target = maps_dir / args.name
+        cmd = ["ros2", "run", "nav2_map_server", "map_saver_cli", "-f", str(target)]
+        return subprocess.call(cmd)
+    return 1
+
+
+def _cmd_mission(args: argparse.Namespace) -> int:
+    mpath = _mission_profile_path(args)
+    if args.mis_cmd == "check":
+        _, issues = validate_mission_profile(mpath, require_approved_for_live=(not args.allow_sim_draft))
+        print(json.dumps({"mission_profile": str(mpath), "ready": len(issues) == 0, "issues": issues}, indent=2))
+        return 0 if not issues else 1
+
+    from .ros_client import KarV2RosClient
+    cli = KarV2RosClient()
+    try:
+        time.sleep(0.5)
+        if args.mis_cmd == "status":
+            ms = cli.snapshot()["mission_status"]
+            if ms is None:
+                print("No /karv2/mission/status active.")
+                return 1
+            print(json.dumps({
+                "state": int(ms.state),
+                "abort_reason": int(ms.abort_reason),
+                "step": f"{int(ms.step_index)}/{int(ms.total_steps)}",
+                "approved": bool(ms.mission_profile_approved),
+                "ready_to_start": bool(ms.ready_to_start),
+                "armed": bool(ms.armed),
+                "pose_trusted": bool(ms.pose_trusted),
+                "pose": [round(float(ms.pose_x_m), 3), round(float(ms.pose_y_m), 3), round(float(ms.pose_yaw_rad), 3)],
+                "dwell_remaining_s": round(float(ms.dwell_remaining_s), 2),
+            }, indent=2))
+            return 0
+
+        cmd_map = {
+            "start": MissionCommand.Request.CMD_START,
+            "abort": MissionCommand.Request.CMD_ABORT,
+            "reset": MissionCommand.Request.CMD_RESET,
+        }
+        res = cli.mission_command(command=cmd_map[args.mis_cmd], confirm_approved=args.confirm)
+        if res is None:
+            print("ERROR: /karv2/mission/command service unavailable", file=sys.stderr)
+            return 1
+        print(json.dumps({"accepted": bool(res.accepted), "mission_state": int(res.mission_state), "abort_reason": int(res.abort_reason)}))
+        return 0 if res.accepted else 1
+    finally:
+        cli.close(release_manual_motion=False)
+
+
+def _cmd_record(args: argparse.Namespace) -> int:
+    bags_dir = _default_repo_root() / "artifacts" / "bags"
+    bags_dir.mkdir(parents=True, exist_ok=True)
+    if args.rec_cmd == "list":
+        for p in sorted(bags_dir.iterdir()):
+            print(p)
+        return 0
+    if args.rec_cmd == "start":
+        free_gb = shutil.disk_usage(bags_dir).free / (1024 ** 3)
+        if free_gb < 1.0:
+            print(f"Refusing to record bag: only {free_gb:.2f} GiB free (< 1.0 GiB)", file=sys.stderr)
+            return 1
+        stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        out = args.output or str(bags_dir / f"karv2_{stamp}")
+        topics = [
+            "/karv2/mcu/wheel_state", "/karv2/mcu/imu", "/karv2/mcu/status",
+            "/wheel/odom", "/imu/data_raw", "/odometry/filtered",
+            "/scan", "/tf", "/tf_static", "/karv2/supervisor/status",
+            "/karv2/mission/status", "/cmd_vel_safe",
+        ]
+        cmd = ["ros2", "bag", "record", "--max-bag-size", "268435456", "-o", out] + topics
+        if args.duration_s > 0:
+            cmd = ["timeout", str(args.duration_s)] + cmd
+        rc = subprocess.call(cmd)
+        return 0 if rc in {0, 124} else rc
+    return 1
+
+
+def _cmd_tui(args: argparse.Namespace) -> int:
+    try:
+        from .tui import run_tui
+    except ImportError as exc:
+        print(
+            f"Textual TUI dependencies missing ({exc}). Install textual in your venv or use headless `karv2` subcommands.",
+            file=sys.stderr,
+        )
+        return 1
+    return run_tui(robot_profile=_robot_profile_path(args), mission_profile=_mission_profile_path(args))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="karv2", description="KarV2-Autonomous operations, calibration & TUI CLI")
+    p.add_argument("--robot-profile", default=None)
+    p.add_argument("--mission-profile", default=None)
+    sub = p.add_subparsers(dest="command", required=True)
+
+    doc = sub.add_parser("doctor")
+    doc.add_argument("--json", action="store_true")
+    doc.add_argument("--offline", action="store_true")
+    doc.set_defaults(func=_cmd_doctor)
+
+    st = sub.add_parser("status")
+    st.set_defaults(func=_cmd_status)
+
+    stp = sub.add_parser("stop")
+    stp.set_defaults(func=_cmd_stop)
+
+    clr = sub.add_parser("clear")
+    clr.set_defaults(func=_cmd_clear)
+
+    arm = sub.add_parser("arm")
+    arm.add_argument("--mode", choices=("bench", "autonomy"), required=True)
+    arm.add_argument("--max-duty", type=int, default=35)
+    arm.add_argument("--max-rpm", type=float, default=75.0)
+    arm.add_argument("--confirm", action="store_true")
+    arm.set_defaults(func=_cmd_arm)
+
+    mt = sub.add_parser("motor-test")
+    mt.add_argument("--wheel", choices=("FL", "FR", "RL", "RR", "ALL"), default="FL")
+    mt.add_argument("--duty", type=int, default=20)
+    mt.add_argument("--rpm", type=float, default=None)
+    mt.add_argument("--duration-ms", type=int, default=500)
+    mt.add_argument("--confirm", action="store_true")
+    mt.add_argument("--cancel", action="store_true")
+    mt.set_defaults(func=_cmd_motor_test)
+
+    cal = sub.add_parser("calibrate")
+    cal_sub = cal.add_subparsers(dest="cal_cmd", required=True)
+    c_enc = cal_sub.add_parser("encoder")
+    c_enc.add_argument("--wheel", choices=("FL", "FR", "RL", "RR", "ALL"), default="ALL")
+    c_enc.add_argument("--samples", type=int, default=2)
+    c_enc.add_argument("--yes", action="store_true")
+    c_enc.set_defaults(func=_cmd_calibrate)
+
+    c_imu = cal_sub.add_parser("imu")
+    c_imu.add_argument("--duration-s", type=float, default=5.0)
+    c_imu.add_argument("--yes", action="store_true")
+    c_imu.set_defaults(func=_cmd_calibrate)
+
+    c_geo = cal_sub.add_parser("geometry")
+    c_geo.add_argument("--measured-distance-m", type=float, default=None)
+    c_geo.add_argument("--turns", type=float, default=None)
+    c_geo.add_argument("--yes", action="store_true")
+    c_geo.set_defaults(func=_cmd_calibrate)
+
+    c_inv = cal_sub.add_parser("invert")
+    for w in ("fl", "fr", "rl", "rr"):
+        c_inv.add_argument(f"--{w}", type=int, choices=(0, 1), default=None)
+    c_inv.add_argument("--yes", action="store_true")
+    c_inv.set_defaults(func=_cmd_calibrate)
+
+    c_pid = cal_sub.add_parser("pid")
+    c_pid.add_argument("--wheel", choices=("FL", "FR", "RL", "RR", "ALL"), default="FL")
+    c_pid.add_argument("--target-rpm", type=float, default=40.0)
+    c_pid.add_argument("--duration-ms", type=int, default=1500)
+    c_pid.add_argument("--kp", type=float, default=None)
+    c_pid.add_argument("--ki", type=float, default=None)
+    c_pid.add_argument("--kd", type=float, default=None)
+    c_pid.add_argument("--ff", type=float, default=None)
+    c_pid.add_argument("--run-test", action="store_true")
+    c_pid.add_argument("--confirm", action="store_true")
+    c_pid.add_argument("--yes", action="store_true")
+    c_pid.set_defaults(func=_cmd_calibrate)
+
+    cfg = sub.add_parser("config")
+    cfg_sub = cfg.add_subparsers(dest="cfg_cmd", required=True)
+    for name in ("validate", "show", "sync-mcu"):
+        sp = cfg_sub.add_parser(name)
+        sp.set_defaults(func=_cmd_config)
+    rb = cfg_sub.add_parser("rollback")
+    rb.add_argument("backup_file")
+    rb.set_defaults(func=_cmd_config)
+
+    mp = sub.add_parser("map")
+    mp_sub = mp.add_subparsers(dest="map_cmd", required=True)
+    mp_sub.add_parser("list").set_defaults(func=_cmd_map)
+    msv = mp_sub.add_parser("save")
+    msv.add_argument("name")
+    msv.set_defaults(func=_cmd_map)
+
+    mis = sub.add_parser("mission")
+    mis_sub = mis.add_subparsers(dest="mis_cmd", required=True)
+    mc = mis_sub.add_parser("check")
+    mc.add_argument("--allow-sim-draft", action="store_true")
+    mc.set_defaults(func=_cmd_mission)
+    for name in ("start", "abort", "reset", "status"):
+        sp = mis_sub.add_parser(name)
+        sp.add_argument("--confirm", action="store_true")
+        sp.set_defaults(func=_cmd_mission)
+
+    rec = sub.add_parser("record")
+    rec_sub = rec.add_subparsers(dest="rec_cmd", required=True)
+    rec_sub.add_parser("list").set_defaults(func=_cmd_record)
+    rs = rec_sub.add_parser("start")
+    rs.add_argument("--output", default=None)
+    rs.add_argument("--duration-s", type=int, default=60)
+    rs.set_defaults(func=_cmd_record)
+
+    tui_p = sub.add_parser("tui")
+    tui_p.set_defaults(func=_cmd_tui)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

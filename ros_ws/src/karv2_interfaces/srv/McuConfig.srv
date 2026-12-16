@@ -1,0 +1,46 @@
+uint8 OP_READ = 0
+uint8 OP_STAGE_RAM = 1
+uint8 OP_COMMIT_NVS = 2
+uint8 OP_RESET_DEFAULTS = 3
+
+uint8 operation
+uint32 request_id
+uint32 expected_config_rev
+float32[4] encoder_ppr
+uint8[4] motor_invert
+float32[4] pid_kp
+float32[4] pid_ki
+float32[4] pid_kd
+float32[4] pid_ff
+int16 max_duty_pct
+float32 max_rpm
+uint16 watchdog_ms
+uint16 reversal_deadtime_ms
+uint32 stall_timeout_ms
+uint16 stall_min_delta_counts
+---
+uint8 REJECT_NONE = 0
+uint8 REJECT_MOTION_ACTIVE = 1
+uint8 REJECT_REV_CONFLICT = 2
+uint8 REJECT_INVALID_RANGE = 3
+uint8 REJECT_NVS_ERROR = 4
+uint8 REJECT_BUSY = 5
+
+bool accepted
+uint8 reject_reason
+uint32 request_id
+uint32 config_rev
+uint32 config_generation
+bool persisted
+float32[4] encoder_ppr
+uint8[4] motor_invert
+float32[4] pid_kp
+float32[4] pid_ki
+float32[4] pid_kd
+float32[4] pid_ff
+int16 max_duty_pct
+float32 max_rpm
+uint16 watchdog_ms
+uint16 reversal_deadtime_ms
+uint32 stall_timeout_ms
+uint16 stall_min_delta_counts

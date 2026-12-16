@@ -1,0 +1,11 @@
+uint8 CMD_PREPARE = 1
+uint8 CMD_START = 2
+uint8 CMD_ABORT = 3
+uint8 CMD_RESET = 4
+
+uint8 command
+bool confirm_approved
+---
+bool accepted
+uint8 mission_state
+uint8 abort_reason

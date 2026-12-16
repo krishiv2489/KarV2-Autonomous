@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <material name="karv2_chassis_dark">
+    <color rgba="0.11 0.19 0.22 1.0"/>
+  </material>
+  <material name="karv2_deck_slate">
+    <color rgba="0.21 0.32 0.35 1.0"/>
+  </material>
+  <material name="karv2_tire_rubber">
+    <color rgba="0.06 0.07 0.08 1.0"/>
+  </material>
+  <material name="karv2_imu_amber">
+    <color rgba="0.91 0.68 0.33 1.0"/>
+  </material>
+  <material name="karv2_lidar_matte">
+    <color rgba="0.14 0.15 0.17 1.0"/>
+  </material>
+</robot>

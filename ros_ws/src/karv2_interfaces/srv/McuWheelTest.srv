@@ -1,0 +1,25 @@
+uint8 TEST_MODE_DUTY = 1
+uint8 TEST_MODE_RPM = 2
+
+uint32 request_id
+uint32 session_id
+uint8 wheel_mask
+uint8 mode
+int16 duty_pct
+float32 target_rpm
+uint16 duration_ms
+bool cancel
+---
+uint8 REJECT_NONE = 0
+uint8 REJECT_NOT_DISARMED = 1
+uint8 REJECT_FAULT_ACTIVE = 2
+uint8 REJECT_STOP_LATCHED = 3
+uint8 REJECT_INVALID_ARGS = 4
+uint8 REJECT_ALREADY_ACTIVE = 5
+uint8 REJECT_PPR_UNCALIBRATED = 6
+uint8 REJECT_MOTOR_HW_NOT_READY = 7
+
+bool accepted
+uint8 reject_reason
+uint8 state
+uint32 request_id

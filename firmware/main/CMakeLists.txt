@@ -1,0 +1,20 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "motor_hw.c"
+        "sensors_hw.c"
+        "nvs_store.c"
+        "esp32_serial_transport.c"
+        "../core/src/config_store.c"
+        "../core/src/control_core.c"
+        "../core/src/pid_controller.c"
+        "../core/src/rpm_estimator.c"
+    INCLUDE_DIRS
+        "."
+        "../core/include"
+    REQUIRES
+        driver
+        esp_timer
+        nvs_flash
+        micro_ros_espidf_component
+)

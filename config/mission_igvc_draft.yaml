@@ -1,0 +1,147 @@
+# DRAFT Competition Course Profile — Intelligent Ground Vehicle Competition Block Diagram
+# Source: course/Intelligent Ground Vehicle Competition Block Diagram.pdf (page 1)
+#
+# CRITICAL SAFETY NOTICE:
+#   `approved` is FALSE by default. Draft coordinates below were read visually from
+#   the diagram and MUST be physically surveyed on the actual competition field before
+#   running a live competition mission. Unconfirmed rule items are explicitly marked.
+
+metadata:
+  schema_version: 1
+  profile_name: "igvc_block_diagram_draft"
+  revision: 1
+  approved: false                 # MUST remain false until field survey & rules confirmed!
+  origin: "draft_diagram_visual"
+  source_document: "course/Intelligent Ground Vehicle Competition Block Diagram.pdf"
+
+field:
+  overall_width_m: 14.0
+  overall_height_m: 10.0
+  safety_buffer_m: 1.0
+  active_width_m: 12.0            # +X eastbound from diagram origin O (bottom-left)
+  active_height_m: 8.0            # +Y northbound from diagram origin O (bottom-left)
+  geofence_margin_m: 0.35         # Shrunk inward by footprint + localization + braking margin
+
+rules_confirmation:
+  start_trigger_mode: "unconfirmed"         # operator_local_arm | timed_horn | other
+  prior_mapping_permitted: "unconfirmed"    # true | false | unknown
+  stop_sign_trigger_mode: "unconfirmed"     # surveyed_checkpoint | camera_vision | both
+  dwell_nav_stop_s: null                    # Unconfirmed in PDF; must be set before mission start
+  dwell_stop_action_s: null                 # Unconfirmed in PDF; must be set before mission start
+  scoring_and_boundary_faults: "unconfirmed"
+
+zones:
+  start:
+    center_xy_m: [1.5, 1.5]
+    size_xy_m: [2.0, 2.0]
+    heading_rad: 0.0
+  nav_stop:
+    center_xy_m: [5.5, 1.5]
+    size_xy_m: [2.0, 2.0]
+  static_box:
+    center_xy_m: [7.7, 1.5]
+    size_xyz_m: [0.6, 0.6, 0.8]
+    north_clearance_m: 1.5
+  ramp:
+    center_xy_m: [7.1, 4.1]
+    length_x_m: 3.2
+    width_y_m: 2.0
+    peak_height_m: 0.15
+    traverse_direction_rad: 3.141593
+    max_crawl_speed_mps: 0.08     # Reduce speed for ramp entry/descent
+  uneven:
+    center_xy_m: [3.9, 4.1]
+    length_x_m: 1.5
+    width_y_m: 1.8                # Verify 1500 vs 1800 orientation on actual course!
+    max_bump_height_m: 0.030
+    traverse_direction_rad: 3.141593
+    max_crawl_speed_mps: 0.07     # 70 mm wheel vs 30 mm step requires mechanical verification
+  stop_action:
+    center_xy_m: [7.0, 6.8]
+    sign_xy_m: [7.3, 7.6]
+  finish:
+    center_xy_m: [10.3, 6.8]
+    size_xy_m: [2.5, 2.0]
+
+# Ordered mandatory checkpoints preventing the planner from shortcutting terrain.
+checkpoints:
+  - id: "NAV_STOP"
+    stage: "NAV_STOP"
+    x_m: 5.5
+    y_m: 1.5
+    yaw_rad: 0.0
+    xy_tolerance_m: 0.25
+    yaw_tolerance_rad: 0.25
+    timeout_s: 60.0
+    dwell_after: true
+  - id: "AVOID_BOX_NORTH"
+    stage: "AVOID_BOX"
+    x_m: 7.7
+    y_m: 2.6
+    yaw_rad: 0.0
+    xy_tolerance_m: 0.30
+    yaw_tolerance_rad: 0.35
+    timeout_s: 45.0
+    dwell_after: false
+  - id: "EAST_OPEN_TURN_ENTRY"
+    stage: "AVOID_BOX"
+    x_m: 10.2
+    y_m: 1.8
+    yaw_rad: 1.570796
+    xy_tolerance_m: 0.35
+    yaw_tolerance_rad: 0.45
+    timeout_s: 45.0
+    dwell_after: false
+  - id: "TERRAIN_RAMP_ENTRY"
+    stage: "TERRAIN"
+    x_m: 9.0
+    y_m: 4.1
+    yaw_rad: 3.141593
+    xy_tolerance_m: 0.25
+    yaw_tolerance_rad: 0.25
+    timeout_s: 45.0
+    dwell_after: false
+  - id: "TERRAIN_UNEVEN_EXIT"
+    stage: "TERRAIN"
+    x_m: 2.7
+    y_m: 4.1
+    yaw_rad: 3.141593
+    xy_tolerance_m: 0.25
+    yaw_tolerance_rad: 0.25
+    timeout_s: 135.0
+    dwell_after: false
+  - id: "WEST_OPEN_TURN_EXIT"
+    stage: "TURN"
+    x_m: 2.2
+    y_m: 6.8
+    yaw_rad: 0.0
+    xy_tolerance_m: 0.35
+    yaw_tolerance_rad: 0.40
+    timeout_s: 60.0
+    dwell_after: false
+  - id: "STOP_ACTION"
+    stage: "STOP_ACTION"
+    x_m: 7.0
+    y_m: 6.8
+    yaw_rad: 0.0
+    xy_tolerance_m: 0.25
+    yaw_tolerance_rad: 0.25
+    timeout_s: 60.0
+    dwell_after: true
+  - id: "PARK_FINISH"
+    stage: "PARK"
+    x_m: 10.3
+    y_m: 6.8
+    yaw_rad: 0.0
+    xy_tolerance_m: 0.20
+    yaw_tolerance_rad: 0.20
+    timeout_s: 60.0
+    dwell_after: false
+
+limits:
+  pose_cov_xy_max_m2: 0.25
+  pose_cov_yaw_max_rad2: 0.25
+  stationary_vel_threshold_mps: 0.02
+  stationary_wz_threshold_rad_s: 0.05
+  stationary_verify_s: 0.5
+  mission_total_timeout_s: 480.0

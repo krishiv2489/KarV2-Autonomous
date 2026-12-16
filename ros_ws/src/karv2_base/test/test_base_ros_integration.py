@@ -1,0 +1,123 @@
+"""ROS 2 integration test verifying SimMCU + BaseSupervisor + Arm/Drive/Stop contracts."""
+
+from __future__ import annotations
+
+import math
+import threading
+import time
+
+import rclpy
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Imu, JointState, LaserScan
+from std_srvs.srv import Trigger
+
+from karv2_base.base_supervisor_node import KarV2BaseSupervisorNode
+from karv2_base.sim_mcu_node import KarV2SimMcuNode
+from karv2_interfaces.msg import SupervisorStatus, WheelCommand, WheelState
+from karv2_interfaces.srv import SupervisorArm
+
+
+def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
+    rclpy.init()
+    sim = KarV2SimMcuNode()
+    base = KarV2BaseSupervisorNode(
+        parameter_overrides=[
+            rclpy.parameter.Parameter("sim_mode", rclpy.Parameter.Type.BOOL, True),
+            rclpy.parameter.Parameter("require_tf", rclpy.Parameter.Type.BOOL, False),
+            rclpy.parameter.Parameter("publish_odom_tf", rclpy.Parameter.Type.BOOL, True),
+        ]
+    )
+
+    observer = Node("karv2_base_test_observer")
+    imus: list[Imu] = []
+    odoms: list[Odometry] = []
+    joints: list[JointState] = []
+    scans: list[LaserScan] = []
+    sup_msgs: list[SupervisorStatus] = []
+
+    observer.create_subscription(Imu, "/imu/data_raw", imus.append, 10)
+    observer.create_subscription(Odometry, "/wheel/odom", odoms.append, 10)
+    observer.create_subscription(JointState, "/joint_states", joints.append, 10)
+    observer.create_subscription(LaserScan, "/scan", scans.append, qos_profile_sensor_data)
+    observer.create_subscription(SupervisorStatus, "/karv2/supervisor/status", sup_msgs.append, 10)
+    cmd_pub = observer.create_publisher(Twist, "/cmd_vel_safe", 10)
+    arm_cli = observer.create_client(SupervisorArm, "/karv2/supervisor/arm")
+    stop_cli = observer.create_client(Trigger, "/karv2/supervisor/stop")
+
+    executor = MultiThreadedExecutor(num_threads=4)
+    for n in (sim, base, observer):
+        executor.add_node(n)
+
+    spin_thread = threading.Thread(target=executor.spin, daemon=True)
+    spin_thread.start()
+
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if len(imus) >= 3 and len(odoms) >= 3 and len(joints) >= 3 and len(scans) >= 2 and len(sup_msgs) >= 2:
+                if base._synced_config_rev is not None:
+                    break
+            time.sleep(0.05)
+
+        assert len(imus) >= 3 and len(odoms) >= 3 and len(scans) >= 2
+        assert imus[-1].orientation_covariance[0] == -1.0
+        # Must start disarmed with zero displacement
+        assert sup_msgs[-1].armed is False
+        assert abs(odoms[-1].pose.pose.position.x) < 1e-4
+
+        assert arm_cli.wait_for_service(timeout_sec=2.0)
+        arm_req = SupervisorArm.Request(
+            action=SupervisorArm.Request.ACTION_ARM_AUTONOMY_RPM,
+            owner_id=WheelCommand.OWNER_AUTONOMY,
+            max_duty_pct=45,
+            max_rpm=90.0,
+        )
+        fut = arm_cli.call_async(arm_req)
+        t0 = time.monotonic()
+        while not fut.done() and time.monotonic() - t0 < 2.0:
+            time.sleep(0.02)
+        assert fut.done() and fut.result().accepted is True
+
+        # Non-finite NaN Twist MUST be rejected (zeroed), never turned into forward motion or crash
+        nan_twist = Twist()
+        nan_twist.linear.x = float("nan")
+        nan_twist.angular.z = float("nan")
+        for _ in range(4):
+            cmd_pub.publish(nan_twist)
+            time.sleep(0.05)
+        assert sup_msgs[-1].armed is True
+        assert math.isclose(sup_msgs[-1].cmd_vx_mps, 0.0, abs_tol=1e-6)
+        assert math.isclose(sup_msgs[-1].cmd_wz_rad_s, 0.0, abs_tol=1e-6)
+
+        # Stream forward cmd_vel_safe for 0.8s and verify forward motion
+        twist = Twist()
+        twist.linear.x = 0.20
+        for _ in range(16):
+            cmd_pub.publish(twist)
+            time.sleep(0.05)
+
+        assert odoms[-1].pose.pose.position.x > 0.05
+        assert odoms[-1].twist.twist.linear.x > 0.05
+
+        # Stop service must disarm and latch STOP
+        assert stop_cli.wait_for_service(timeout_sec=2.0)
+        sfut = stop_cli.call_async(Trigger.Request())
+        t0 = time.monotonic()
+        while not sfut.done() and time.monotonic() - t0 < 2.0:
+            time.sleep(0.02)
+        assert sfut.done() and sfut.result().success is True
+        time.sleep(0.25)
+        assert sup_msgs[-1].armed is False
+        assert sup_msgs[-1].mcu_state == WheelState.STATE_STOP_LATCHED
+        assert math.isclose(sup_msgs[-1].actual_vx_mps, 0.0, abs_tol=0.03)
+    finally:
+        executor.shutdown()
+        spin_thread.join(timeout=2.0)
+        for n in (observer, base, sim):
+            n.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()

@@ -1,0 +1,18 @@
+# Persistent udev device aliases for KarV2-Autonomous
+#
+# CRITICAL: Both NodeMCU ESP32 and Slamtec RPLIDAR A1M8 often use Silicon Labs
+# CP2102 USB-UART bridges (idVendor=10c4, idProduct=ea60).
+# If both adapters report the same ATTRS{serial}=="0001", DO NOT match solely
+# on idVendor/idProduct — pin each adapter by its physical USB port (KERNELS)
+# or unique serial from `udevadm info -a -n /dev/ttyUSB*`!
+#
+# Example using unique USB serials (uncomment and fill in real serials):
+# SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{serial}=="ESP32_SERIAL_HERE", MODE="0660", GROUP="dialout", SYMLINK+="karv2_esp32"
+# SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{serial}=="LIDAR_SERIAL_HERE", MODE="0660", GROUP="dialout", SYMLINK+="karv2_rplidar"
+#
+# Example using physical Pi 5 USB port path (KERNELS) when serials collide:
+# SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", KERNELS=="1-1", MODE="0660", GROUP="dialout", SYMLINK+="karv2_esp32"
+# SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", KERNELS=="1-2", MODE="0660", GROUP="dialout", SYMLINK+="karv2_rplidar"
+#
+# Always verify with `ls -l /dev/karv2_esp32 /dev/karv2_rplidar /dev/serial/by-id` and
+# never assign both devices to the same /dev/ttyUSB0 path.

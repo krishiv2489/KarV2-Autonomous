@@ -1,0 +1,20 @@
+[Unit]
+Description=KarV2-Autonomous Native micro-ROS Serial Agent
+After=network.target dev-karv2_esp32.device
+Wants=dev-karv2_esp32.device
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=karv2
+Group=dialout
+EnvironmentFile=-/etc/karv2/karv2.env
+ExecStart=/bin/bash -lc 'source /opt/ros/jazzy/setup.bash && source ${KARV2_UROS_WS}/install/setup.bash && source ${KARV2_REPO_ROOT}/ros_ws/install/setup.bash && exec ros2 run micro_ros_agent micro_ros_agent serial --dev ${KARV2_MCU_PORT} -b ${KARV2_MCU_BAUD}'
+Restart=on-failure
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

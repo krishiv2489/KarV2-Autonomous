@@ -1,0 +1,136 @@
+<?xml version="1.0"?>
+<!--
+  KarV2 Four-Wheel Skid-Steer Rover — URDF/Xacro Description
+
+  Canonical TF chain (REP-103 / REP-105):
+    map -> odom                  [slam_toolbox OR amcl]
+      -> base_footprint          [ekf_filter_node OR base_supervisor when EKF off]
+        -> base_link             [robot_state_publisher, z = +wheel_radius]
+          -> chassis_link
+          -> front_left_wheel_link / front_right_wheel_link / rear_left_wheel_link / rear_right_wheel_link
+          -> imu_link
+          -> laser_mount_link -> laser
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="karv2">
+  <xacro:include filename="$(find karv2_description)/urdf/karv2_materials.xacro"/>
+  <xacro:include filename="$(find karv2_description)/urdf/karv2_macros.xacro"/>
+
+  <xacro:arg name="robot_profile" default="$(find karv2_description)/config/robot_profile.yaml"/>
+  <xacro:property name="cfg" value="${xacro.load_yaml('$(arg robot_profile)')}"/>
+
+  <xacro:arg name="wheel_diameter_m" default="${cfg['geometry']['wheel_diameter_m']['value']}"/>
+  <xacro:arg name="wheelbase_m" default="${cfg['geometry']['wheelbase_m']['value']}"/>
+  <xacro:arg name="track_width_m" default="${cfg['geometry']['track_width_m']['value']}"/>
+
+  <xacro:property name="wheel_diameter" value="$(arg wheel_diameter_m)"/>
+  <xacro:property name="wheel_radius" value="${wheel_diameter / 2.0}"/>
+  <xacro:property name="wheel_width" value="${cfg['geometry']['wheel_width_m']['value']}"/>
+  <xacro:property name="wheel_mass" value="${cfg['geometry']['wheel_mass_kg']['value']}"/>
+  <xacro:property name="wheel_x" value="${$(arg wheelbase_m) / 2.0}"/>
+  <xacro:property name="wheel_y" value="${$(arg track_width_m) / 2.0}"/>
+
+  <xacro:property name="chassis_length" value="${cfg['geometry']['chassis_length_m']['value']}"/>
+  <xacro:property name="chassis_width" value="${cfg['geometry']['chassis_width_m']['value']}"/>
+  <xacro:property name="chassis_height" value="${cfg['geometry']['chassis_height_m']['value']}"/>
+  <xacro:property name="chassis_z" value="${cfg['geometry']['chassis_z_offset_m']['value']}"/>
+  <xacro:property name="chassis_mass" value="${cfg['geometry']['chassis_mass_kg']['value']}"/>
+
+  <xacro:property name="deck_length" value="${cfg['geometry']['upper_deck_length_m']['value']}"/>
+  <xacro:property name="deck_width" value="${cfg['geometry']['upper_deck_width_m']['value']}"/>
+  <xacro:property name="deck_height" value="${cfg['geometry']['upper_deck_height_m']['value']}"/>
+  <xacro:property name="deck_z" value="${cfg['geometry']['upper_deck_z_offset_m']['value']}"/>
+
+  <xacro:property name="imu_xyz" value="${cfg['sensors']['imu']['xyz_m']['value']}"/>
+  <xacro:property name="imu_rpy" value="${cfg['sensors']['imu']['rpy_rad']['value']}"/>
+  <xacro:property name="imu_frame" value="${cfg['sensors']['imu']['frame_id']}"/>
+
+  <xacro:property name="lidar_xyz" value="${cfg['sensors']['lidar']['xyz_m']['value']}"/>
+  <xacro:property name="lidar_rpy" value="${cfg['sensors']['lidar']['rpy_rad']['value']}"/>
+  <xacro:property name="lidar_frame" value="${cfg['sensors']['lidar']['frame_id']}"/>
+
+  <!-- Planar ground projection root link -->
+  <link name="base_footprint"/>
+
+  <!-- Axle centerline link directly above base_footprint -->
+  <link name="base_link"/>
+  <joint name="base_link_joint" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="base_link"/>
+    <origin xyz="0.0 0.0 ${wheel_radius}" rpy="0 0 0"/>
+  </joint>
+
+  <link name="chassis_link">
+    <visual>
+      <origin xyz="0.0 0.0 ${chassis_z}" rpy="0 0 0"/>
+      <geometry>
+        <box size="${chassis_length} ${chassis_width} ${chassis_height}"/>
+      </geometry>
+      <material name="karv2_chassis_dark"/>
+    </visual>
+    <visual>
+      <origin xyz="0.0 0.0 ${deck_z}" rpy="0 0 0"/>
+      <geometry>
+        <box size="${deck_length} ${deck_width} ${deck_height}"/>
+      </geometry>
+      <material name="karv2_deck_slate"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 ${chassis_z}" rpy="0 0 0"/>
+      <geometry>
+        <box size="${chassis_length} ${chassis_width} ${chassis_height}"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.0 0.0 ${chassis_z}" rpy="0 0 0"/>
+      <mass value="${chassis_mass}"/>
+      <xacro:box_inertia mass="${chassis_mass}" x="${chassis_length}" y="${chassis_width}" z="${chassis_height}"/>
+    </inertial>
+  </link>
+  <joint name="chassis_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="chassis_link"/>
+    <origin xyz="0.0 0.0 0.0" rpy="0 0 0"/>
+  </joint>
+
+  <xacro:karv2_wheel name="front_left_wheel"  x="${wheel_x}"  y="${wheel_y}"  radius="${wheel_radius}" width="${wheel_width}" mass="${wheel_mass}"/>
+  <xacro:karv2_wheel name="front_right_wheel" x="${wheel_x}"  y="${-wheel_y}" radius="${wheel_radius}" width="${wheel_width}" mass="${wheel_mass}"/>
+  <xacro:karv2_wheel name="rear_left_wheel"   x="${-wheel_x}" y="${wheel_y}"  radius="${wheel_radius}" width="${wheel_width}" mass="${wheel_mass}"/>
+  <xacro:karv2_wheel name="rear_right_wheel"  x="${-wheel_x}" y="${-wheel_y}" radius="${wheel_radius}" width="${wheel_width}" mass="${wheel_mass}"/>
+
+  <link name="${imu_frame}">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.025 0.020 0.005"/>
+      </geometry>
+      <material name="karv2_imu_amber"/>
+    </visual>
+  </link>
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="${imu_frame}"/>
+    <origin xyz="${imu_xyz[0]} ${imu_xyz[1]} ${imu_xyz[2]}" rpy="${imu_rpy[0]} ${imu_rpy[1]} ${imu_rpy[2]}"/>
+  </joint>
+
+  <link name="laser_mount_link">
+    <visual>
+      <origin xyz="0 0 -0.020" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.038" length="0.041"/>
+      </geometry>
+      <material name="karv2_lidar_matte"/>
+    </visual>
+  </link>
+  <joint name="laser_mount_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="laser_mount_link"/>
+    <origin xyz="${lidar_xyz[0]} ${lidar_xyz[1]} ${lidar_xyz[2]}" rpy="${lidar_rpy[0]} ${lidar_rpy[1]} ${lidar_rpy[2]}"/>
+  </joint>
+
+  <link name="${lidar_frame}"/>
+  <joint name="laser_optical_joint" type="fixed">
+    <parent link="laser_mount_link"/>
+    <child link="${lidar_frame}"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+</robot>

@@ -1,0 +1,56 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:macro name="box_inertia" params="mass x y z">
+    <inertia
+      ixx="${mass * (y * y + z * z) / 12.0}"
+      ixy="0.0"
+      ixz="0.0"
+      iyy="${mass * (x * x + z * z) / 12.0}"
+      iyz="0.0"
+      izz="${mass * (x * x + y * y) / 12.0}"/>
+  </xacro:macro>
+
+  <xacro:macro name="wheel_inertia" params="mass radius width">
+    <inertia
+      ixx="${mass * (3.0 * radius * radius + width * width) / 12.0}"
+      ixy="0.0"
+      ixz="0.0"
+      iyy="${mass * radius * radius / 2.0}"
+      iyz="0.0"
+      izz="${mass * (3.0 * radius * radius + width * width) / 12.0}"/>
+  </xacro:macro>
+
+  <!--
+    Four-wheel skid-steer wheel macro (REP-103: +X forward, +Y left, +Z up).
+    Joint axis (0, 1, 0): positive wheel rotation moves top of wheel in +X.
+  -->
+  <xacro:macro name="karv2_wheel" params="name x y radius width mass">
+    <link name="${name}_link">
+      <visual>
+        <origin xyz="0 0 0" rpy="${pi / 2.0} 0 0"/>
+        <geometry>
+          <cylinder radius="${radius}" length="${width}"/>
+        </geometry>
+        <material name="karv2_tire_rubber"/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="${pi / 2.0} 0 0"/>
+        <geometry>
+          <cylinder radius="${radius}" length="${width}"/>
+        </geometry>
+      </collision>
+      <inertial>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <mass value="${mass}"/>
+        <xacro:wheel_inertia mass="${mass}" radius="${radius}" width="${width}"/>
+      </inertial>
+    </link>
+
+    <joint name="${name}_joint" type="continuous">
+      <parent link="base_link"/>
+      <child link="${name}_link"/>
+      <origin xyz="${x} ${y} 0.0" rpy="0 0 0"/>
+      <axis xyz="0 1 0"/>
+    </joint>
+  </xacro:macro>
+</robot>

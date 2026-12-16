@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KarV2 Robot Profile Schema",
+  "type": "object",
+  "required": ["metadata", "mcu", "wheels", "geometry", "sensors", "safety"],
+  "properties": {
+    "metadata": {
+      "type": "object",
+      "required": ["schema_version", "profile_name", "revision"],
+      "properties": {
+        "schema_version": {"type": "integer", "const": 1},
+        "profile_name": {"type": "string", "minLength": 1},
+        "revision": {"type": "integer", "minimum": 1},
+        "calibration_date": {"type": ["string", "null"]},
+        "calibrated_by": {"type": ["string", "null"]},
+        "notes": {"type": "string"}
+      }
+    },
+    "mcu": {"type": "object"},
+    "wheels": {"type": "object"},
+    "geometry": {"type": "object"},
+    "sensors": {"type": "object"},
+    "safety": {"type": "object"}
+  }
+}

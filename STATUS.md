@@ -1,0 +1,97 @@
+# KarV2-Autonomous Project Status
+
+**Generated (UTC):** `2026-12-16T18:08:39Z`
+**Target Platform:** Raspberry Pi 5 (4 GB RAM, Ubuntu Server 24.04 ARM64, ROS 2 Jazzy) + ESP32S NodeMCU (`esp32` / ESP-WROOM-32) + Slamtec RPLIDAR A1M8 + MPU6500/MPU6050 IMU
+**Legacy Reference Checkpoint (read-only, unmodified):** `~/KarV2-Studio` @ `8ca379f` (working tree was already dirty; no target task edits were made there)
+
+## 0. Current Session Verification
+
+- Read the complete `KarV2-Autonomous_ANTIGRAVITY_MASTER_PROMPT.md` and treated it as the implementation authority.
+- Rendered and visually inspected the supplied one-page course PDF. The draft profile records the observed `14 m x 10 m` overall field, `12 m x 8 m` active field, NAV STOP, static box, ramp/uneven terrain, STOP ACTION, and PARK/FINISH sequence; all coordinates and rule values remain explicitly unapproved until surveyed.
+- Audited the existing KarV2-Studio, KarV2-Control, and RoboFest-6.0-IGVC repositories read-only. No legacy repository was modified, stashed, reset, or overwritten.
+- Hardened the integrated target stack with an explicit live `physical_inhibit == RELEASED_RUN` autonomy gate, a shared `SupervisorStatus.physical_inhibit` contract, truthful UNKNOWN handling, complete detected-flash recovery snapshots before any authorized flash, and final PARK completion bookkeeping.
+- No Raspberry Pi, ESP32, RPLIDAR, or powered motor hardware was attached. No firmware was flashed and no wheel or motor actuation was performed.
+
+---
+
+## 1. Environment & Pinned Dependency Matrix
+
+- **Development Host:** Linux x86_64 (`Python 3.14.2` host, containerized Jazzy/IDF builds)
+- **ROS 2 Build/Test Runtime:** `karv2-robotics-jazzy:runtime` (ROS 2 Jazzy + Nav2 + `slam_toolbox` + `robot_localization` + `xacro`)
+- **ESP32 Toolchain Container:** `espressif/idf:v5.5.7` (ESP-IDF 5.5, `xtensa-esp32-elf-gcc 14.4.0`, `esptool v4.14.0`, `IDF_COMPONENT_MANAGER=0`)
+- **micro-ROS Agent Container (for Pi/host runtime):** `microros/micro-ros-agent:jazzy`
+- **Pinned External Sources:**
+  - `Slamtec/sllidar_ros2`: `34300099fadfc772965962dec837bf436706188f` (`ros_ws/src/sllidar_ros2`)
+  - `micro-ROS/micro_ros_espidf_component` (`jazzy`): `5cd71f525eedc1e59a48e3a12184ba75b60b05b7` (`firmware/components/micro_ros_espidf_component`)
+- **Physical Hardware Attached During Current Verification:** None (`serial_devices: []` — no ESP32, RPLIDAR, or Raspberry Pi 5 connected; no flash or motor actuation performed).
+
+---
+
+## 2. Build & Measured Artifact Status
+
+### A. ESP32 Firmware (`firmware/` -> `esp32`, ESP-IDF 5.5 + micro-ROS Jazzy)
+Built via `./scripts/build_all.sh --mode firmware --clean` (`artifacts/firmware_manifest.json`, `2026-12-16T17:52:41Z`):
+
+| Artifact | Size | Free Headroom | SHA-256 |
+|---|---|---|---|
+| `firmware/build/bootloader/bootloader.bin` | `18,320 B` (`0x4790`) | `0x2870 B` (`36%`) | `0401af66ad1a2653c2845a38e5cdeff282ab6d699bf5f1e28e9349018a041745` |
+| `firmware/build/partition_table/partition-table.bin` | `3,072 B` | N/A | `5e71c3c890e04714daa03b21a0d23953a2dadf9fdf15eec02b886f7b6e9f8c81` |
+| `firmware/build/karv2_autonomous_mcu.bin` | `364,320 B` (`0x58f20`) | `0x1a70e0 B` (`83%` of `2 MB` app slot) | `6f2f41103dead73a0479e3085c06b6351322d215e705ba9e7840199d15d90de7` |
+
+- **Memory Usage (`idf.py size`):**
+  - `DRAM`: `65,540 / 180,736 B` (`36.26%` used, `115,196 B` free)
+  - `IRAM`: `61,059 / 131,072 B` (`46.58%` used, `70,013 B` free)
+  - `Flash Code (.text)`: `210,306 B`, `Flash Data (.rodata + .appdesc)`: `48,208 B`
+- **UART0 & Telemetry Budget Verified in `firmware/sdkconfig` & `karv2_interfaces`:**
+  - `CONFIG_ESP_CONSOLE_NONE=y`, `CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y`, `CONFIG_LOG_DEFAULT_LEVEL_NONE=y` (zero console bytes corrupting XRCE-DDS frames on UART0)
+  - `CONFIG_KARV2_MICROROS_UART_BAUD=460800`, `WHEEL_STATE_PERIOD_MS=40` (`25 Hz`), `IMU_PERIOD_MS=25` (`40 Hz`), `STATUS_PERIOD_MS=250` (`4 Hz`)
+  - Measured serialized CDR message payloads: `WheelState=160 B`, `ImuRaw=68 B`, `McuStatus=84 B`, `WheelCommand=48 B`
+
+### B. ROS 2 Jazzy Workspace (`ros_ws/`)
+All 7 packages built and installed cleanly in `ros_ws/install/`:
+- `karv2_interfaces` (frozen `.msg`/`.srv` shared via symlink into `firmware/extra_ros_packages/karv2_interfaces`)
+- `karv2_description`
+- `karv2_base`
+- `karv2_bringup`
+- `karv2_mission`
+- `karv2_tools`
+- `sllidar_ros2`
+
+---
+
+## 3. Automated Verification Results (Software & Simulation Only)
+
+- **Shell Script Syntax (`bash -n scripts/*.sh`):** `PASS`
+- **Firmware Pure-C Core (`gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined`):** `PASS` (`artifacts/test_control_core`) — covers boot safe state, watchdog, reversal deadtime, `STOP` latch precedence, PID closed-loop/slew, encoder uncalibrated guard, dual-slot NVS CRC encode/decode.
+- **ROS 2 Jazzy Unit & Config Tests (`colcon test` across all KarV2 packages):** `PASS` in report `artifacts/test_reports/20261216T180839Z` (`Summary: 20 tests, 0 errors, 0 failures, 0 skipped` across ctest/pytest runners — `karv2_base`: 5, `karv2_bringup`: 2 + ctest wrapper, `karv2_description`: 2 + ctest wrapper, `karv2_mission`: 4, `karv2_tools`: 5).
+- **Offline Doctor Gate Validation (`./scripts/doctor.sh --offline --json`):** `PASS` (cleanly fails closed for missing physical `/dev/ttyUSB*` and uncalibrated `PPR = [0,0,0,0]`, and keeps `mission_igvc_draft.yaml` blocked for live runs).
+- **17-Node Full-Stack Simulation Bringup (`tests/test_e2e_sim_bringup.py` launching `karv2_bringup.launch.py mode:=sim allow_sim_draft:=true`):** `PASS` — verifies DISARMED boot, full `map -> odom -> base_footprint -> base_link -> laser/imu_link` TF chain, all Nav2 localization & navigation lifecycle servers active, operator `CMD_START` arming + Nav2 progression (`start_x=1.50 -> progressed_x=1.85`), and `CMD_ABORT` -> `STATE_STOP_LATCHED`.
+- **Mapping Lifecycle, Live CLI & Fault-Injection E2E (`tests/test_e2e_mapping_and_faults.py`):** `PASS` — verifies `mode:=mapping` (`slam_toolbox` `active [3]`, `/map` published, `map -> base_footprint` TF ready), mission TF-loss pose-trust rejection despite recent `/amcl_pose`, live `karv2 status` / `mission status` / `mission start` / `stop` / `clear` / `arm` CLI roundtrips, and finite-Twist `NaN` rejection on `/cmd_vel_safe`.
+- **Full 8-Checkpoint Simulation Course Verification (`tests/test_e2e_full_course.py`, stage 7 of `./scripts/test_all.sh`):** `PASS` — autonomously completed `START -> NAV_STOP -> DWELL_1 -> AVOID_BOX -> TERRAIN -> TURN -> STOP_ACTION -> DWELL_2 -> PARK -> STATE_DONE` (`315.0 s`) with `8/8` checkpoints, final PARK bookkeeping `step_index=8`, and supervisor returning to `armed=False`, `STATE_STOP_LATCHED`.
+- **Live Competition Mission Draft Safety:** `config/mission_igvc_draft.yaml` retains `approved: false` and explicit `rules_confirmation` `null`/`"unconfirmed"` fields; live mode rejects execution until field-surveyed and rule-confirmed.
+
+---
+
+## 4. Physical Acceptance Gates (Hardware & Competition Course)
+
+| Gate | Status | Notes / Blocking Requirements |
+|---|---|---|
+| **G0** | `PASS (Host)` / `PENDING (Pi)` | Legacy repos untouched; pinned vendor SHAs verified; requires Pi 5 target check (`./scripts/doctor.sh`) |
+| **G1** | `PASS` | Firmware (`karv2_autonomous_mcu.bin`), ROS 2 workspace, unit tests, and 17-node E2E sim verified |
+| **G2** | `NOT RUN` | Blocked on physical Pi 5 + ESP32 + RPLIDAR A1M8 wiring & authorized flash (`scripts/flash_esp32.sh`) |
+| **G3** | `NOT RUN` | Blocked on lifted chassis bench test + independent physical motor cutoff & no-restart verification |
+| **G4** | `NOT RUN` | Blocked on measured wheel `encoder_ppr`, IMU bias, physical geometry (`robot_profile.yaml`), and NVS commit |
+| **G5** | `NOT RUN` | Blocked on supervised low-speed ground crawl, tape validation, braking distance, and `vcgencmd get_throttled == 0x0` |
+| **G6** | `NOT RUN` | Blocked on live physical mapping/AMCL localization & sensor-loss / geofence field check (Sim E2E verified only) |
+| **G7** | `NOT RUN` | Blocked on physical ramp (`+150 mm` / `3200 mm`) & uneven terrain (`30 mm`) traction/clearance trial |
+| **G8** | `NOT RUN` | Blocked on competition field survey, confirmed `rules_confirmation`, `approved: true` profile, and full repeat runs |
+
+---
+
+## 5. Known Verification Gaps (Software Host Limits)
+
+1. Interactive Textual TUI rendering (`karv2_tools/tui.py`): `py_compile` passes and `karv2 tui` exits gracefully (`code 1`) when `textual` is absent in `karv2-robotics-jazzy:runtime`, while `.venv` Textual installation runs inside `scripts/bootstrap_pi.sh`; full Textual PTY rendering has not been interactively exercised.
+2. Live ROS execution of `karv2_mission/stop_sign_detector` camera node (`ENABLE_VISION`): red-octagon detection is unit-tested against synthetic OpenCV images, but live camera topic streaming against real competition signage has not been run.
+3. Real-hardware `micro_ros_agent` serial framing at `460800` baud against ESP32S CP2102/CH340 USB-UART bridge has not been executed (`sim_mcu_node` was used in simulation).
+4. Physical `sllidar_ros2` A1M8 serial scan ingestion and physical wheel/IMU/PCNT/LEDC hardware tests (`G2`–`G8`) remain unexecuted (`NOT RUN`).
+5. Raspberry Pi 5 ARM64 deployment (`./scripts/bootstrap_pi.sh`, `./scripts/deploy_pi.sh`, ARM64 `colcon build`, and `systemd` unit startup) awaits Pi 5 target hardware access.

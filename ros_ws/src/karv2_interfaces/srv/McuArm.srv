@@ -1,0 +1,31 @@
+uint8 MODE_ARM_IDLE = 1
+uint8 MODE_ARM_BENCH_DUTY = 2
+uint8 MODE_ARM_AUTONOMY_RPM = 3
+
+uint32 request_id
+uint8 mode
+uint8 owner_id
+uint32 session_id
+uint32 expected_config_rev
+int16 max_duty_pct
+float32 max_rpm
+---
+uint8 REJECT_NONE = 0
+uint8 REJECT_ALREADY_ARMED = 1
+uint8 REJECT_FAULT_ACTIVE = 2
+uint8 REJECT_STOP_LATCHED = 3
+uint8 REJECT_NOT_STATIONARY = 4
+uint8 REJECT_CONFIG_REV_MISMATCH = 5
+uint8 REJECT_PPR_UNCALIBRATED = 6
+uint8 REJECT_INVALID_LIMITS = 7
+uint8 REJECT_MOTOR_HW_NOT_READY = 8
+uint8 REJECT_WHEEL_TEST_ACTIVE = 9
+
+bool accepted
+uint8 reject_reason
+uint8 state
+uint8 owner_id
+uint32 request_id
+uint32 active_session_id
+uint32 config_rev
+uint64 boot_id

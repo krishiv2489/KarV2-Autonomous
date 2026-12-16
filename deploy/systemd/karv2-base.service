@@ -1,0 +1,22 @@
+[Unit]
+Description=KarV2-Autonomous Disarmed Base & Sensor Bringup (Never Auto-Starts Mission)
+After=karv2-agent.service
+Requires=karv2-agent.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=karv2
+Group=dialout
+EnvironmentFile=-/etc/karv2/karv2.env
+ExecStart=/bin/bash -lc 'source /opt/ros/jazzy/setup.bash && source ${KARV2_REPO_ROOT}/ros_ws/install/setup.bash && exec ros2 launch karv2_bringup karv2_bringup.launch.py mode:=bench launch_agent:=false mcu_port:=${KARV2_MCU_PORT} mcu_baud:=${KARV2_MCU_BAUD} lidar_port:=${KARV2_LIDAR_PORT} robot_profile:=${KARV2_REPO_ROOT}/config/robot_profile.yaml'
+ExecStop=/bin/bash -lc '${KARV2_REPO_ROOT}/scripts/stop.sh || true'
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
