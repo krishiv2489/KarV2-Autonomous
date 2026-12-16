@@ -45,12 +45,15 @@ echo "=== Syncing KarV2-Autonomous to ${HOST}:${REMOTE_DIR} ==="
 rsync "${RSYNC_OPTS[@]}" \
   --exclude '.git/' \
   --exclude 'artifacts/' \
+  --exclude 'tmp/' \
+  --exclude '**/.pytest_cache/' \
   --exclude 'ros_ws/build/' \
   --exclude 'ros_ws/install/' \
   --exclude 'ros_ws/log/' \
   --exclude 'ros_ws/src/sllidar_ros2/' \
   --exclude 'firmware/build/' \
   --exclude 'firmware/managed_components/' \
+  --exclude 'firmware/components/micro_ros_espidf_component/' \
   --exclude 'firmware/sdkconfig' \
   --exclude 'firmware/components/micro_ros_espidf_component/micro_ros_*' \
   --exclude 'firmware/components/micro_ros_espidf_component/libmicroros.a' \
