@@ -66,8 +66,11 @@ def main() -> int:
     mis_cli = node.create_client(MissionCommand, "/karv2/mission/command")
 
     try:
-        # 1. Wait up to 35s for Nav2 lifecycle + AMCL + EKF + Mission WAIT_FOR_ARM
-        deadline = time.monotonic() + 35.0
+        # 1. Wait for Nav2 lifecycle + AMCL + EKF + Mission WAIT_FOR_ARM.
+        # The Pi 5 can legitimately spend more than 35 s activating all
+        # lifecycle servers when the 17-node graph is starting under load;
+        # this extends observation time without relaxing any readiness gate.
+        deadline = time.monotonic() + 60.0
         tf_ok = False
         ready_ok = False
         while time.monotonic() < deadline:

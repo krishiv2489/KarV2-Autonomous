@@ -1,6 +1,6 @@
 # KarV2-Autonomous Project Status
 
-**Generated (UTC):** `2026-12-17T03:20:00Z`
+**Generated (UTC):** `2026-12-17T03:30:00Z`
 **Target Platform:** Raspberry Pi 5 (4 GB RAM, Ubuntu Server 24.04 ARM64, ROS 2 Jazzy) + ESP32S NodeMCU (`esp32` / ESP-WROOM-32) + Slamtec RPLIDAR A1M8 + MPU6500/MPU6050 IMU
 **Legacy Reference Checkpoint (read-only, unmodified):** `~/KarV2-Studio` @ `8ca379f` (working tree was already dirty; no target task edits were made there)
 
@@ -11,7 +11,7 @@
 - Audited the existing KarV2-Studio, KarV2-Control, and RoboFest-6.0-IGVC repositories read-only. No legacy repository was modified, stashed, reset, or overwritten.
 - Hardened the integrated target stack with an explicit live `physical_inhibit == RELEASED_RUN` autonomy gate, a shared `SupervisorStatus.physical_inhibit` contract, truthful UNKNOWN handling, complete detected-flash recovery snapshots before any authorized flash, and final PARK completion bookkeeping.
 - The Raspberry Pi 5 target was verified over SSH as `krishiv-pi` (`aarch64`, Ubuntu 24.04.5, ROS 2 Jazzy). No ESP32, RPLIDAR, motor-power circuit, or powered wheel hardware was attached. No firmware was flashed and no physical wheel or motor actuation was performed.
-- The current candidate also hardens the ARM-to-MCU watchdog handshake with an immediate zero-velocity session keepalive, and removes one-shot ROS service-discovery decisions from STOP/CLEAR CLI paths. These changes are software-only and have not yet been redeployed to the Pi because the target is currently unreachable (`10.47.12.51`: timeout / no route).
+- The current candidate also hardens the ARM-to-MCU watchdog handshake with an immediate zero-velocity session keepalive, removes one-shot ROS service-discovery decisions from STOP/CLEAR/mission-command CLI paths, and gives the software-only E2E readiness observer a 60 s startup window for a loaded Pi-class graph. These changes are software-only and have not yet been redeployed to the Pi because the target is currently unreachable (`10.47.12.51`: timeout / no route).
 
 ---
 
@@ -74,11 +74,12 @@ All 7 packages built and installed cleanly in `ros_ws/install/`:
 
 - **Shell Script Syntax (`bash -n scripts/*.sh`):** `PASS`
 - **Firmware Pure-C Core (`gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined`):** `PASS` (`artifacts/test_control_core`) — covers boot safe state, watchdog, reversal deadtime, `STOP` latch precedence, PID closed-loop/slew, encoder uncalibrated guard, dual-slot NVS CRC encode/decode.
-- **ROS 2 Jazzy Unit & Config Tests (`colcon test` across all KarV2 packages):** `PASS` for the current candidate in the rebuilt Jazzy runtime (`Summary: 20 tests, 0 errors, 0 failures, 0 skipped` — `karv2_base`: 5, `karv2_bringup`: 2 + ctest wrapper, `karv2_description`: 2 + ctest wrapper, `karv2_mission`: 4, `karv2_tools`: 5). The base integration test now explicitly verifies an immediate session-bearing ARM keepalive.
+- **Complete reproducible software report (`./scripts/test_all.sh`):** `PASS` in `artifacts/test_reports/20261217T032401Z`; all seven stages passed for this candidate.
+- **ROS 2 Jazzy Unit & Config Tests (`colcon test` across all KarV2 packages):** `PASS` in the final report (`Summary: 20 tests, 0 errors, 0 failures, 0 skipped` — `karv2_base`: 5, `karv2_bringup`: 2 + ctest wrapper, `karv2_description`: 2 + ctest wrapper, `karv2_mission`: 4, `karv2_tools`: 5). The base integration test now explicitly verifies an immediate session-bearing ARM keepalive.
 - **Offline Doctor Gate Validation (`./scripts/doctor.sh --offline --json`):** `PASS` (cleanly fails closed for missing physical `/dev/ttyUSB*` and uncalibrated `PPR = [0,0,0,0]`, and keeps `mission_igvc_draft.yaml` blocked for live runs).
 - **17-Node Full-Stack Simulation Bringup (`tests/test_e2e_sim_bringup.py` launching `karv2_bringup.launch.py mode:=sim allow_sim_draft:=true`):** `PASS` — five consecutive runs in the rebuilt Jazzy/Fast DDS runtime verified DISARMED boot, the full `map -> odom -> base_footprint -> base_link -> laser/imu_link` TF chain, active Nav2 lifecycle servers, operator `CMD_START` arming + Nav2 progression (`start_x=1.50 -> progressed_x=1.86` typical), and `CMD_ABORT` -> `STATE_STOP_LATCHED`.
 - **Mapping Lifecycle, Live CLI & Fault-Injection E2E (`tests/test_e2e_mapping_and_faults.py`):** `PASS` for the current candidate — verifies `mode:=mapping` (`slam_toolbox` `active [3]`, `/map` published, `map -> base_footprint` TF ready), mission TF-loss pose-trust rejection despite recent `/amcl_pose`, live `karv2 status` / `mission status` / `mission start` / `stop` / `clear` / `arm` CLI roundtrips, service-discovery-safe STOP/CLEAR behavior, and finite-Twist `NaN` rejection on `/cmd_vel_safe`.
-- **Full 8-Checkpoint Simulation Course Verification (`tests/test_e2e_full_course.py`):** `PASS` for the current candidate — autonomously completed `START -> NAV_STOP -> DWELL_1 -> AVOID_BOX -> TERRAIN -> TURN -> STOP_ACTION -> DWELL_2 -> PARK -> STATE_DONE` in `314.9 s`, with `8/8` checkpoints, `step_index=8`, PARK/DONE, and supervisor `armed=False`, `STATE_STOP_LATCHED`.
+- **Full 8-Checkpoint Simulation Course Verification (`tests/test_e2e_full_course.py`):** `PASS` for the current candidate — autonomously completed `START -> NAV_STOP -> DWELL_1 -> AVOID_BOX -> TERRAIN -> TURN -> STOP_ACTION -> DWELL_2 -> PARK -> STATE_DONE` in `314.4 s`, with `8/8` checkpoints, `step_index=8`, PARK/DONE, and supervisor `armed=False`, `STATE_STOP_LATCHED`.
 - **Pi 5 ARM64 Native Simulation E2E:** `REVALIDATION REQUIRED` — the Pi was previously built and tested, but the current ARM-keepalive/CLEAR-discovery candidate is not deployed because SSH is presently unreachable. The last deployed candidate’s simulation-stage failure is preserved as a blocker rather than silently reclassified.
 - **Live Competition Mission Draft Safety:** `config/mission_igvc_draft.yaml` retains `approved: false` and explicit `rules_confirmation` `null`/`"unconfirmed"` fields; live mode rejects execution until field-surveyed and rule-confirmed.
 

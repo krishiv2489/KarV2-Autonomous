@@ -143,7 +143,12 @@ class KarV2RosClient:
             }
 
     def _call(self, cli, req, timeout_s: float = 2.5):
-        if not cli.wait_for_service(timeout_sec=min(1.0, timeout_s)):
+        # A topic can be discovered before a newly-created CLI process has
+        # discovered the matching service endpoint.  Give discovery its own
+        # bounded window instead of treating the first second as proof that
+        # the service is absent.
+        discovery_timeout_s = min(5.0, max(1.0, timeout_s))
+        if not cli.wait_for_service(timeout_sec=discovery_timeout_s):
             return None
         fut = cli.call_async(req)
         deadline = time.monotonic() + timeout_s
@@ -245,6 +250,7 @@ class KarV2RosClient:
         return self._call(
             self._mission_cli,
             MissionCommand.Request(command=command, confirm_approved=confirm_approved),
+            timeout_s=5.0,
         )
 
     def close(self, *, release_manual_motion: bool = True) -> None:
