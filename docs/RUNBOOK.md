@@ -33,6 +33,9 @@ cd ~/KarV2-Autonomous
 ```
 
 ## 4. Authorized Bench & Calibration Sequence (Motor Power Rules Apply!)
+
+For the complete read-only serial, Agent, IMU, encoder, LiDAR, TF, recovery, and gated calibration sequence, see `docs/COMMISSIONING.md`.
+
 ```bash
 # Flash ESP32 ONLY with motor battery physically disconnected:
 ./scripts/flash_esp32.sh --port /dev/serial/by-id/<ESP32_ID> --motor-power-disconnected --confirm-flash-this-candidate

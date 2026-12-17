@@ -42,6 +42,7 @@ else
 fi
 
 echo "=== Syncing KarV2-Autonomous to ${HOST}:${REMOTE_DIR} ==="
+# Protected target state is copied separately below with --ignore-existing.
 rsync "${RSYNC_OPTS[@]}" \
   --exclude '.git/' \
   --exclude 'artifacts/' \
@@ -58,10 +59,22 @@ rsync "${RSYNC_OPTS[@]}" \
   --exclude 'firmware/components/micro_ros_espidf_component/micro_ros_*' \
   --exclude 'firmware/components/micro_ros_espidf_component/libmicroros.a' \
   --exclude 'firmware/components/micro_ros_espidf_component/include/' \
-  --exclude 'config/local/' \
+  --exclude 'config/' \
+  --exclude 'maps/' \
   --exclude '*.local.*' \
   --exclude '.venv/' \
   --exclude '**/__pycache__/' \
   "${REPO_ROOT}/" "${HOST}:${REMOTE_DIR}/"
 
-echo "Deploy complete. On Pi run: cd ${REMOTE_DIR} && ./scripts/build_all.sh --mode ros && ./scripts/doctor.sh"
+echo "=== Filling only missing protected config/map files on ${HOST} ==="
+rsync "${RSYNC_OPTS[@]}" \
+  --ignore-existing \
+  --exclude 'backups/' \
+  --exclude 'local/' \
+  --exclude '**/__pycache__/' \
+  "${REPO_ROOT}/config/" "${HOST}:${REMOTE_DIR}/config/"
+rsync "${RSYNC_OPTS[@]}" \
+  --ignore-existing \
+  "${REPO_ROOT}/maps/" "${HOST}:${REMOTE_DIR}/maps/"
+
+echo "Deploy complete; existing remote config, maps, calibration, and recovery backups were preserved. On Pi run: cd ${REMOTE_DIR} && ./scripts/build_all.sh --mode ros && ./scripts/doctor.sh"

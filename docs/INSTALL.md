@@ -10,7 +10,7 @@
    ./scripts/bootstrap_pi.sh
    ```
    This configures the official ROS 2 Jazzy `ros2-apt-source`, installs `ros-jazzy-ros-base`, Nav2, SLAM Toolbox, `robot_localization`, `rosbag2`, and the Fast DDS RMW used by the deployed runtime; builds the native Jazzy `micro_ros_agent` in `~/uros_ws`; creates `.venv` (`--system-site-packages`) with Textual; installs `udev/99-karv2-devices.rules`; configures bounded journald (`200M`); and installs disarmed systemd services. The script performs privileged apt, group, udev, journald, and systemd changes, so inspect the dry-run and authorize those changes explicitly.
-   On the current Pi target, the non-privileged Agent source setup stops at rosdep because `flex`, `bison`, `libncurses-dev`, and `clang-tidy` are not installed. Do not treat the source clone as Agent runtime evidence; complete the authorized bootstrap and verify `ros2 pkg prefix micro_ros_agent` before G2.
+   On the current Pi target, `rosdep check` passed and the native Agent is installed at `~/uros_ws/install/micro_ros_agent`; `ros2 pkg prefix micro_ros_agent` and transport-specific help were verified. The privileged system integration (dialout group, udev aliases, journald limit, and systemd units) remains unapplied until explicitly authorized. On a fresh target, inspect the dry-run and authorize any missing apt dependencies before treating the Agent as runtime evidence.
 4. Log out and back in so `dialout` group membership takes effect.
 5. Pin persistent serial aliases in `/etc/udev/rules.d/99-karv2-devices.rules` using `ls -l /dev/serial/by-id/` and `udevadm info -a -n /dev/ttyUSB*` so ESP32 (`/dev/karv2_esp32`) and RPLIDAR (`/dev/karv2_rplidar`) never collide.
 
