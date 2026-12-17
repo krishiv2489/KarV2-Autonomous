@@ -153,20 +153,24 @@ class KarV2RosClient:
 
     def stop_all(self, *, abort_mission: bool = False) -> dict[str, Any]:
         res_out: dict[str, Any] = {}
-        if self._mcu_test_cli.service_is_ready():
-            treq = McuWheelTest.Request(request_id=self._next_req(), cancel=True)
-            res_out["wheel_test_cancel"] = bool(self._call(self._mcu_test_cli, treq, timeout_s=1.0))
-        if self._sup_stop_cli.service_is_ready():
-            sres = self._call(self._sup_stop_cli, Trigger.Request(), timeout_s=1.0)
-            res_out["supervisor_stop"] = bool(sres and sres.success)
-        if self._mcu_stop_cli.service_is_ready():
-            mres = self._call(
-                self._mcu_stop_cli,
-                McuStop.Request(request_id=self._next_req(), latch_stop=True, clear_latch_and_fault=False),
-                timeout_s=1.0,
-            )
-            res_out["mcu_stop"] = bool(mres and mres.accepted)
-        if abort_mission and self._mission_cli.service_is_ready():
+        # Do not use a one-shot service_is_ready() check here. Fast DDS
+        # discovery can complete just after the CLI process starts, and a
+        # skipped STOP request must never be reported as if it were sent.
+        treq = McuWheelTest.Request(request_id=self._next_req(), cancel=True)
+        tres = self._call(self._mcu_test_cli, treq, timeout_s=1.0)
+        res_out["wheel_test_cancel"] = bool(tres)
+
+        sres = self._call(self._sup_stop_cli, Trigger.Request(), timeout_s=1.0)
+        res_out["supervisor_stop"] = bool(sres and sres.success)
+
+        mres = self._call(
+            self._mcu_stop_cli,
+            McuStop.Request(request_id=self._next_req(), latch_stop=True, clear_latch_and_fault=False),
+            timeout_s=1.0,
+        )
+        res_out["mcu_stop"] = bool(mres and mres.accepted)
+
+        if abort_mission:
             ares = self._call(
                 self._mission_cli,
                 MissionCommand.Request(command=MissionCommand.Request.CMD_ABORT, confirm_approved=True),
@@ -176,14 +180,21 @@ class KarV2RosClient:
         return res_out
 
     def clear_stop_and_fault(self) -> Any:
-        if self._sup_arm_cli.service_is_ready():
-            return self._call(
-                self._sup_arm_cli,
-                SupervisorArm.Request(action=SupervisorArm.Request.ACTION_CLEAR_LATCH_AND_FAULT),
-            )
+        # Discovery can finish just after the CLI starts.  Do not make a
+        # one-shot service_is_ready() decision and skip the authoritative
+        # supervisor clear request; fall back to the MCU clear only when the
+        # supervisor service cannot be reached within its bounded wait.
+        supervisor_res = self._call(
+            self._sup_arm_cli,
+            SupervisorArm.Request(action=SupervisorArm.Request.ACTION_CLEAR_LATCH_AND_FAULT),
+            timeout_s=2.5,
+        )
+        if supervisor_res is not None:
+            return supervisor_res
         return self._call(
             self._mcu_stop_cli,
             McuStop.Request(request_id=self._next_req(), latch_stop=False, clear_latch_and_fault=True),
+            timeout_s=2.5,
         )
 
     def read_mcu_config(self) -> McuConfig.Response | None:

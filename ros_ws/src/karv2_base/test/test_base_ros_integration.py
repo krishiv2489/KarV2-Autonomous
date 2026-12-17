@@ -38,12 +38,14 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
     joints: list[JointState] = []
     scans: list[LaserScan] = []
     sup_msgs: list[SupervisorStatus] = []
+    wheel_cmds: list[WheelCommand] = []
 
     observer.create_subscription(Imu, "/imu/data_raw", imus.append, 10)
     observer.create_subscription(Odometry, "/wheel/odom", odoms.append, 10)
     observer.create_subscription(JointState, "/joint_states", joints.append, 10)
     observer.create_subscription(LaserScan, "/scan", scans.append, qos_profile_sensor_data)
     observer.create_subscription(SupervisorStatus, "/karv2/supervisor/status", sup_msgs.append, 10)
+    observer.create_subscription(WheelCommand, "/karv2/mcu/wheel_command", wheel_cmds.append, 10)
     cmd_pub = observer.create_publisher(Twist, "/cmd_vel_safe", 10)
     arm_cli = observer.create_client(SupervisorArm, "/karv2/supervisor/arm")
     stop_cli = observer.create_client(Trigger, "/karv2/supervisor/stop")
@@ -81,6 +83,20 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         while not fut.done() and time.monotonic() - t0 < 2.0:
             time.sleep(0.02)
         assert fut.done() and fut.result().accepted is True
+
+        # ARM starts the MCU lease watchdog.  The supervisor must immediately
+        # refresh it with a session-bearing stationary command rather than
+        # relying on a later timer tick.
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and not any(
+            c.session_id > 0 and c.seq > 0 and c.mode != WheelCommand.MODE_STOP_LATCH
+            for c in wheel_cmds
+        ):
+            time.sleep(0.02)
+        assert any(
+            c.session_id > 0 and c.seq > 0 and c.mode != WheelCommand.MODE_STOP_LATCH
+            for c in wheel_cmds
+        )
 
         # Non-finite NaN Twist MUST be rejected (zeroed), never turned into forward motion or crash
         nan_twist = Twist()

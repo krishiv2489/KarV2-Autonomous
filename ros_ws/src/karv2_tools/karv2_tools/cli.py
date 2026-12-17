@@ -33,6 +33,7 @@ from .calibration_math import (
 )
 
 WHEEL_NAMES = ("FL", "FR", "RL", "RR")
+CLI_DISCOVERY_TIMEOUT_S = 5.0
 
 
 def _default_repo_root() -> Path:
@@ -131,7 +132,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
     from .ros_client import KarV2RosClient
     cli = KarV2RosClient()
     try:
-        deadline = time.monotonic() + 2.0
+        deadline = time.monotonic() + CLI_DISCOVERY_TIMEOUT_S
         while cli.snapshot()["mcu_status"] is None and time.monotonic() < deadline:
             time.sleep(0.05)
         snap = cli.snapshot()
@@ -568,7 +569,7 @@ def _cmd_mission(args: argparse.Namespace) -> int:
     from .ros_client import KarV2RosClient
     cli = KarV2RosClient()
     try:
-        deadline = time.monotonic() + 2.0
+        deadline = time.monotonic() + CLI_DISCOVERY_TIMEOUT_S
         while cli.snapshot()["mission_status"] is None and time.monotonic() < deadline:
             time.sleep(0.05)
         if args.mis_cmd == "status":

@@ -618,6 +618,16 @@ class KarV2BaseSupervisorNode(Node):
             self.get_logger().info(
                 f"Supervisor ARMED (autonomy={autonomy}, owner={req.owner_id}, session={arm_res.active_session_id})"
             )
+            # The MCU watchdog starts when ARM is accepted.  Publish a
+            # stationary, session-bearing command before returning from the
+            # service so a transient executor/DDS scheduling delay cannot
+            # expire the newly-created session before the periodic command
+            # loop refreshes it.  This is not a motion-gate bypass: the
+            # command carries zero velocity/duty and the next control tick
+            # still evaluates every autonomous safety gate before publishing
+            # any nonzero command.  Holding _lock through publish also keeps
+            # a concurrent STOP ordered after this harmless keepalive.
+            self._publish_zero_session_keepalive()
 
             res.accepted = True
             res.gate_reason = GATE_REASON_OK
@@ -636,6 +646,30 @@ class KarV2BaseSupervisorNode(Node):
         cmd.duty_pct = [0, 0, 0, 0]
         cmd.target_rpm = [0.0, 0.0, 0.0, 0.0]
         self._cmd_pub.publish(cmd)
+
+    def _publish_zero_session_keepalive(self) -> None:
+        """Refresh a just-armed MCU session with a stationary command."""
+        with self._lock:
+            if not self._armed_by_supervisor or self._session_id <= 0:
+                return
+            prof = self._profile
+            self._cmd_seq += 1
+            cmd = WheelCommand()
+            cmd.host_stamp_ns = time.monotonic_ns()
+            cmd.session_id = self._session_id
+            cmd.seq = self._cmd_seq
+            cmd.lease_ms = int(prof.watchdog_ms if prof else 300)
+            cmd.owner_id = self._owner_id
+            if self._autonomy_mode:
+                cmd.mode = WheelCommand.MODE_VELOCITY_RPM
+                cmd.target_rpm = [0.0, 0.0, 0.0, 0.0]
+                cmd.duty_pct = [0, 0, 0, 0]
+            else:
+                cmd.mode = WheelCommand.MODE_BENCH_DUTY
+                cmd.duty_pct = [0, 0, 0, 0]
+                cmd.target_rpm = [0.0, 0.0, 0.0, 0.0]
+            self._last_cmd_mono = time.monotonic()
+            self._cmd_pub.publish(cmd)
 
     def _control_loop_tick(self) -> None:
         now_m = time.monotonic()
