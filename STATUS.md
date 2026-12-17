@@ -1,6 +1,6 @@
 # KarV2-Autonomous Project Status
 
-**Generated (UTC):** `2026-12-17T03:30:00Z`
+**Generated (UTC):** `2026-12-17T03:42:12Z`
 **Target Platform:** Raspberry Pi 5 (4 GB RAM, Ubuntu Server 24.04 ARM64, ROS 2 Jazzy) + ESP32S NodeMCU (`esp32` / ESP-WROOM-32) + Slamtec RPLIDAR A1M8 + MPU6500/MPU6050 IMU
 **Legacy Reference Checkpoint (read-only, unmodified):** `~/KarV2-Studio` @ `8ca379f` (working tree was already dirty; no target task edits were made there)
 
@@ -10,7 +10,7 @@
 - Rendered and visually inspected the supplied one-page course PDF. The draft profile records the observed `14 m x 10 m` overall field, `12 m x 8 m` active field, NAV STOP, static box, ramp/uneven terrain, STOP ACTION, and PARK/FINISH sequence; all coordinates and rule values remain explicitly unapproved until surveyed.
 - Audited the existing KarV2-Studio, KarV2-Control, and RoboFest-6.0-IGVC repositories read-only. No legacy repository was modified, stashed, reset, or overwritten.
 - Hardened the integrated target stack with an explicit live `physical_inhibit == RELEASED_RUN` autonomy gate, a shared `SupervisorStatus.physical_inhibit` contract, truthful UNKNOWN handling, complete detected-flash recovery snapshots before any authorized flash, and final PARK completion bookkeeping.
-- The Raspberry Pi 5 target was verified over SSH as `krishiv-pi` (`aarch64`, Ubuntu 24.04.5, ROS 2 Jazzy). No ESP32, RPLIDAR, motor-power circuit, or powered wheel hardware was attached. No firmware was flashed and no physical wheel or motor actuation was performed.
+- The Raspberry Pi 5 target was previously verified over SSH as `krishiv-pi` (`aarch64`, Ubuntu 24.04.5, ROS 2 Jazzy). A fresh retry at `2026-12-17T03:42:12Z` still reports `10.47.12.51 ... No route to host` with an incomplete ARP neighbor, so the current candidate has not been redeployed. No ESP32, RPLIDAR, motor-power circuit, or powered wheel hardware was attached. No firmware was flashed and no physical wheel or motor actuation was performed.
 - The current candidate also hardens the ARM-to-MCU watchdog handshake with an immediate zero-velocity session keepalive, removes one-shot ROS service-discovery decisions from STOP/CLEAR/mission-command CLI paths, and gives the software-only E2E readiness observer a 60 s startup window for a loaded Pi-class graph. These changes are software-only and have not yet been redeployed to the Pi because the target is currently unreachable (`10.47.12.51`: timeout / no route).
 
 ---
@@ -24,7 +24,7 @@
 - **Pinned External Sources:**
   - `Slamtec/sllidar_ros2`: `34300099fadfc772965962dec837bf436706188f` (`ros_ws/src/sllidar_ros2`)
   - `micro-ROS/micro_ros_espidf_component` (`jazzy`): `5cd71f525eedc1e59a48e3a12184ba75b60b05b7` (`firmware/components/micro_ros_espidf_component`)
-- **Physical Hardware Attached During Current Verification:** ESP32/RPLIDAR/motor hardware none (`serial_devices: []`). The Pi 5 target itself was reachable and software-verified; no flash or motor actuation was performed.
+- **Physical Hardware Attached During Current Verification:** ESP32/RPLIDAR/motor hardware none (`serial_devices: []`). The Pi 5 was reachable during the earlier preflight/build checkpoint but is unavailable during the current retry; no flash or motor actuation was performed.
 
 ### C. Raspberry Pi 5 ARM64 Target Preflight
 
@@ -74,12 +74,12 @@ All 7 packages built and installed cleanly in `ros_ws/install/`:
 
 - **Shell Script Syntax (`bash -n scripts/*.sh`):** `PASS`
 - **Firmware Pure-C Core (`gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined`):** `PASS` (`artifacts/test_control_core`) — covers boot safe state, watchdog, reversal deadtime, `STOP` latch precedence, PID closed-loop/slew, encoder uncalibrated guard, dual-slot NVS CRC encode/decode.
-- **Complete reproducible software report (`./scripts/test_all.sh`):** `PASS` in `artifacts/test_reports/20261217T032401Z`; all seven stages passed for this candidate.
+- **Complete reproducible software report (`./scripts/test_all.sh`):** `PASS` in `artifacts/test_reports/20261217T032401Z`; all seven stages passed for this candidate. A fresh rerun created `artifacts/test_reports/20261217T033354Z`: the wrapper's Docker bridge setup failed before ROS execution because this host cannot create a veth pair, so the remaining ROS and E2E stages were rerun in the same pinned image with `--network host` and recorded separately; this is host evidence, not Pi/ARM64 evidence.
 - **ROS 2 Jazzy Unit & Config Tests (`colcon test` across all KarV2 packages):** `PASS` in the final report (`Summary: 20 tests, 0 errors, 0 failures, 0 skipped` — `karv2_base`: 5, `karv2_bringup`: 2 + ctest wrapper, `karv2_description`: 2 + ctest wrapper, `karv2_mission`: 4, `karv2_tools`: 5). The base integration test now explicitly verifies an immediate session-bearing ARM keepalive.
 - **Offline Doctor Gate Validation (`./scripts/doctor.sh --offline --json`):** `PASS` (cleanly fails closed for missing physical `/dev/ttyUSB*` and uncalibrated `PPR = [0,0,0,0]`, and keeps `mission_igvc_draft.yaml` blocked for live runs).
 - **17-Node Full-Stack Simulation Bringup (`tests/test_e2e_sim_bringup.py` launching `karv2_bringup.launch.py mode:=sim allow_sim_draft:=true`):** `PASS` — five consecutive runs in the rebuilt Jazzy/Fast DDS runtime verified DISARMED boot, the full `map -> odom -> base_footprint -> base_link -> laser/imu_link` TF chain, active Nav2 lifecycle servers, operator `CMD_START` arming + Nav2 progression (`start_x=1.50 -> progressed_x=1.86` typical), and `CMD_ABORT` -> `STATE_STOP_LATCHED`.
 - **Mapping Lifecycle, Live CLI & Fault-Injection E2E (`tests/test_e2e_mapping_and_faults.py`):** `PASS` for the current candidate — verifies `mode:=mapping` (`slam_toolbox` `active [3]`, `/map` published, `map -> base_footprint` TF ready), mission TF-loss pose-trust rejection despite recent `/amcl_pose`, live `karv2 status` / `mission status` / `mission start` / `stop` / `clear` / `arm` CLI roundtrips, service-discovery-safe STOP/CLEAR behavior, and finite-Twist `NaN` rejection on `/cmd_vel_safe`.
-- **Full 8-Checkpoint Simulation Course Verification (`tests/test_e2e_full_course.py`):** `PASS` for the current candidate — autonomously completed `START -> NAV_STOP -> DWELL_1 -> AVOID_BOX -> TERRAIN -> TURN -> STOP_ACTION -> DWELL_2 -> PARK -> STATE_DONE` in `314.4 s`, with `8/8` checkpoints, `step_index=8`, PARK/DONE, and supervisor `armed=False`, `STATE_STOP_LATCHED`.
+- **Full 8-Checkpoint Simulation Course Verification (`tests/test_e2e_full_course.py`):** `PASS` for the current candidate — the fresh host-network rerun autonomously completed `START -> NAV_STOP -> DWELL_1 -> AVOID_BOX -> TERRAIN -> TURN -> STOP_ACTION -> DWELL_2 -> PARK -> STATE_DONE` in `314.2 s`, with `8/8` checkpoints, `step_index=8`, PARK/DONE, and supervisor `armed=False`, `STATE_STOP_LATCHED`.
 - **Pi 5 ARM64 Native Simulation E2E:** `REVALIDATION REQUIRED` — the Pi was previously built and tested, but the current ARM-keepalive/CLEAR-discovery candidate is not deployed because SSH is presently unreachable. The last deployed candidate’s simulation-stage failure is preserved as a blocker rather than silently reclassified.
 - **Live Competition Mission Draft Safety:** `config/mission_igvc_draft.yaml` retains `approved: false` and explicit `rules_confirmation` `null`/`"unconfirmed"` fields; live mode rejects execution until field-surveyed and rule-confirmed.
 
