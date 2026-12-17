@@ -7,6 +7,12 @@ if [[ "${1:-}" == "--skip-e2e" ]]; then
   SKIP_E2E=1
 fi
 
+# Native Pi runs do not use Docker.  On development hosts where the Docker
+# daemon cannot create bridge veth pairs, KARV2_DOCKER_NETWORK=host provides a
+# reproducible equivalent using the same pinned image; the default remains the
+# ordinary bridge network.
+KARV2_DOCKER_NETWORK="${KARV2_DOCKER_NETWORK:-bridge}"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -58,7 +64,7 @@ if [[ -f /opt/ros/jazzy/setup.bash ]]; then
     colcon test-result --all --verbose
   ) | tee "${REPORT_DIR}/03_ros_colcon_test.log"
 else
-  docker run --rm --user "$(id -u):$(id -g)" \
+  docker run --rm --network "${KARV2_DOCKER_NETWORK}" --user "$(id -u):$(id -g)" \
     -e ROS_DOMAIN_ID -e ROS_AUTOMATIC_DISCOVERY_RANGE -e RMW_IMPLEMENTATION \
     -v "${REPO_ROOT}:/workspace" -w /workspace/ros_ws \
     --entrypoint bash "${KARV2_ROS_IMAGE:-karv2-robotics-jazzy:runtime}" -c \
@@ -82,7 +88,7 @@ if [[ "${SKIP_E2E}" -eq 0 ]]; then
       python3 "${REPO_ROOT}/tests/test_e2e_sim_bringup.py"
     ) | tee "${REPORT_DIR}/05_e2e_sim.log"
   else
-    docker run --rm --user "$(id -u):$(id -g)" \
+    docker run --rm --network "${KARV2_DOCKER_NETWORK}" --user "$(id -u):$(id -g)" \
       -e ROS_DOMAIN_ID -e ROS_AUTOMATIC_DISCOVERY_RANGE -e RMW_IMPLEMENTATION \
       -v "${REPO_ROOT}:/workspace" -w /workspace/ros_ws \
       --entrypoint bash "${KARV2_ROS_IMAGE:-karv2-robotics-jazzy:runtime}" -c \
@@ -102,7 +108,7 @@ if [[ "${SKIP_E2E}" -eq 0 ]]; then
       python3 "${REPO_ROOT}/tests/test_e2e_mapping_and_faults.py"
     ) | tee "${REPORT_DIR}/06_e2e_mapping_faults.log"
   else
-    docker run --rm --user "$(id -u):$(id -g)" \
+    docker run --rm --network "${KARV2_DOCKER_NETWORK}" --user "$(id -u):$(id -g)" \
       -e ROS_DOMAIN_ID -e ROS_AUTOMATIC_DISCOVERY_RANGE -e RMW_IMPLEMENTATION \
       -v "${REPO_ROOT}:/workspace" -w /workspace/ros_ws \
       --entrypoint bash "${KARV2_ROS_IMAGE:-karv2-robotics-jazzy:runtime}" -c \
@@ -122,7 +128,7 @@ if [[ "${SKIP_E2E}" -eq 0 ]]; then
       python3 "${REPO_ROOT}/tests/test_e2e_full_course.py"
     ) | tee "${REPORT_DIR}/07_e2e_full_course.log"
   else
-    docker run --rm --user "$(id -u):$(id -g)" \
+    docker run --rm --network "${KARV2_DOCKER_NETWORK}" --user "$(id -u):$(id -g)" \
       -e ROS_DOMAIN_ID -e ROS_AUTOMATIC_DISCOVERY_RANGE -e RMW_IMPLEMENTATION \
       -v "${REPO_ROOT}:/workspace" -w /workspace/ros_ws \
       --entrypoint bash "${KARV2_ROS_IMAGE:-karv2-robotics-jazzy:runtime}" -c \
