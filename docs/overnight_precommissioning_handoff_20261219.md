@@ -1,8 +1,8 @@
 # KarV2-Autonomous — Overnight Pre-Commissioning Handoff
 
-**Evidence cutoff (UTC):** 2026-12-19T03:35Z
+**Evidence cutoff (UTC):** 2026-12-19T03:57Z
 **Target:** `krishiv@krishiv-pi.local` (`/home/krishiv/KarV2-Autonomous`)
-**Safety state:** traction/motor power disconnected; no flash, NVS erase, arm, wheel motion, or motor test was performed.
+**Safety state:** traction/motor power disconnected; no flash, NVS erase, arm, wheel motion, or traction motor test was performed. A supervised LiDAR start-motor service call was used only to verify the sensor data path.
 
 ## Outcome
 
@@ -31,13 +31,15 @@ The detailed trace from `app_main` through hardware initialization, transport re
 | Pi regression | `artifacts/test_reports/20261219T033243Z`: 22 tests, 0 errors/failures/skips; firmware sanitizers and doctor passed |
 | Complete simulation | Local `artifacts/test_reports/20261219T025904Z` and Pi `artifacts/test_reports/20261219T030759Z`: full course `8/8`, `PARK/DONE + STOP_LATCHED` |
 | Live Agent | Native Agent at 460800 baud, `ROS_DOMAIN_ID=0`; XRCE session and `/karv2_mcu` entities created |
-| Live MCU rates | Status `3.92 Hz`/4 target; wheel `22.04 Hz`/25 target; IMU `29.49 Hz`/40 target; timestamps monotonic |
+| Live MCU rates | Status `3.98 Hz`/4 target; wheel `23.60 Hz`/25 target; IMU `31.60 Hz`/40 target; timestamps monotonic |
+| Live LiDAR | Health `OK`; real `/scan` samples; observed `7.00 Hz`/10 target; rate acceptance blocked by USB power instability |
 | Live safety state | `DISARMED`; `physical_inhibit=UNKNOWN`; `ppr_calibrated=false`; no motor power |
 
 ## Remaining blockers
 
-- The IMU stream is fresh and monotonic but below its configured target (`~29.5 Hz` observed versus `40 Hz`). Investigate this under supervised logic/sensor conditions before accepting sensor-rate health; do not alter baud or transport framing as a guess.
-- `/dev/karv2_rplidar` is absent. LiDAR transport, scan freshness, and full physical TF/sensor acceptance are not run.
+- The IMU stream is fresh and monotonic but below its configured target (`~31.6 Hz` observed versus `40 Hz`). Investigate this under supervised logic/sensor conditions before accepting sensor-rate health; do not alter baud or transport framing as a guess.
+- The RPLIDAR was connected during the live follow-up. Its S/N is `C9DBED95C4E493CBA5E69EF0580B4B6F`, firmware `1.29`, health is `OK`, and real `/scan` messages were received. The observed scan rate was approximately `7.0 Hz` versus the `10 Hz` target.
+- Starting the LiDAR produced repeated Pi `Undervoltage detected!` kernel events, CP210x timeout errors, USB disconnect/re-enumeration, and a transient `/dev/ttyUSB1` disappearance. The project path aliases followed the physical USB paths, but the tty numbers swapped. This is an unresolved power/USB stability issue.
 - `physical_inhibit` is `UNKNOWN`, not proof of a physical cutoff. Independent motor-power cutoff and no-restart interlock are unverified.
 - `ppr_calibrated=false`; encoder PPR, IMU bias/axis, track geometry, PID/step response, and NVS commit/readback are pending supervised calibration.
 - G3–G8 remain not run. The mission draft remains `approved: false` and is not eligible for a live competition run.
@@ -76,7 +78,7 @@ While that remains DISARMED, run:
 ros2 run karv2_tools karv2 diagnostics --duration-s 10
 ```
 
-Do not add `--require-scan` until `/dev/karv2_rplidar` exists and has been independently identified. Do not connect traction power or issue arm/motion commands until the operator has explicitly authorized the next stage and the physical cutoff/interlock has been checked.
+Do not treat `--require-scan` as accepted until the Pi power path is stable and the scan rate remains within tolerance. Do not connect traction power or issue arm/motion commands until the operator has explicitly authorized the next stage and the physical cutoff/interlock has been checked.
 
 ## Reference files
 
