@@ -8,6 +8,13 @@
 #define KV2_UART_RX_BUF_SIZE 2048
 #define KV2_UART_TX_BUF_SIZE 2048
 
+/* UART0 is the physical CP2102 link on the verified ESP32 board.  Keep this
+ * guard close to the transport so a future config cannot silently restore the
+ * old "no change" pin mapping while the console remains disabled. */
+#if CONFIG_IDF_TARGET_ESP32 && (CONFIG_MICROROS_UART_TXD != 1 || CONFIG_MICROROS_UART_RXD != 3)
+#error "KarV2 UART0 transport must explicitly map TX=GPIO1 and RX=GPIO3"
+#endif
+
 bool kv2_serial_open(struct uxrCustomTransport *transport)
 {
     if (transport == NULL || transport->args == NULL) {

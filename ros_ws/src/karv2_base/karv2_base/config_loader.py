@@ -82,6 +82,7 @@ class RobotProfileSummary:
     wheelbase_m: float
     track_width_m: float
     effective_track_width_m: float
+    footprint_polygon_m: tuple[tuple[float, float], ...]
     imu_rpy_rad: tuple[float, float, float]
     gyro_bias_rad_s: tuple[float, float, float]
     accel_bias_m_s2: tuple[float, float, float]
@@ -154,10 +155,26 @@ def load_and_validate_robot_profile(path: Path) -> tuple[dict[str, Any], RobotPr
     # Validate remaining dimensional entries too
     for gkey in (
         "wheel_width_m", "chassis_length_m", "chassis_width_m", "chassis_height_m",
+        "chassis_underside_height_m",
         "chassis_z_offset_m", "upper_deck_length_m", "upper_deck_width_m",
         "upper_deck_height_m", "upper_deck_z_offset_m", "chassis_mass_kg", "wheel_mass_kg",
     ):
         _validate_bounded_scalar(geom.get(gkey), f"geometry.{gkey}")
+
+    footprint_entry = geom.get("footprint_polygon_m")
+    if not isinstance(footprint_entry, dict) or not isinstance(footprint_entry.get("value"), list):
+        raise ProfileValidationError("geometry.footprint_polygon_m must be a typed polygon list")
+    footprint_points: list[tuple[float, float]] = []
+    for idx, point in enumerate(footprint_entry["value"]):
+        if (
+            not isinstance(point, list)
+            or len(point) != 2
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) for v in point)
+        ):
+            raise ProfileValidationError(f"geometry.footprint_polygon_m.value[{idx}] must be a finite [x, y] pair")
+        footprint_points.append((float(point[0]), float(point[1])))
+    if len(footprint_points) < 3:
+        raise ProfileValidationError("geometry.footprint_polygon_m.value must contain at least 3 points")
 
     sensors = raw["sensors"]
     imu = sensors.get("imu", {})
@@ -215,6 +232,7 @@ def load_and_validate_robot_profile(path: Path) -> tuple[dict[str, Any], RobotPr
         wheelbase_m=wheelbase,
         track_width_m=track,
         effective_track_width_m=eff_track,
+        footprint_polygon_m=tuple(footprint_points),
         imu_rpy_rad=(imu_rpy[0], imu_rpy[1], imu_rpy[2]),
         gyro_bias_rad_s=(gb[0], gb[1], gb[2]),
         accel_bias_m_s2=(ab[0], ab[1], ab[2]),

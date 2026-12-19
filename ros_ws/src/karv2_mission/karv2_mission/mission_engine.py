@@ -102,7 +102,7 @@ class EngineAction:
 class MissionEngine:
     """Deterministic competition mission state machine (zero ROS dependencies)."""
 
-    def __init__(self, mission_cfg: dict[str, Any], *, allow_sim_draft: bool = False, robot_half_len_m: float = 0.19, robot_half_width_m: float = 0.175) -> None:
+    def __init__(self, mission_cfg: dict[str, Any], *, allow_sim_draft: bool = False, robot_half_len_m: float = 0.17, robot_half_width_m: float = 0.175) -> None:
         self.allow_sim_draft = allow_sim_draft
         self.robot_half_len_m = robot_half_len_m
         self.robot_half_width_m = robot_half_width_m

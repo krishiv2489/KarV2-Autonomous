@@ -6,10 +6,10 @@
 metadata:
   schema_version: 1
   profile_name: "karv2_default"
-  revision: 1
+  revision: 2
   calibration_date: null          # ISO-8601 UTC timestamp once calibrated, else null
   calibrated_by: null
-  notes: "Initial baseline derived from verified M1 pins and provisional geometry."
+  notes: "Measured frame/wheel envelope integrated; effective skid-steer track, final footprint, IMU chip offset, LiDAR scan-plane pose, encoder PPR, and safety parameters remain explicitly provisional until their gated tests are complete."
 
 mcu:
   serial_port: "/dev/karv2_esp32" # Use stable /dev/serial/by-id/... or udev symlink
@@ -113,21 +113,21 @@ geometry:
     units: "m"
     min: 0.040
     max: 0.150
-    origin: "provisional"
+    origin: "measured"
     apply_condition: "restart_nav_and_urdf"
   wheelbase_m:
-    value: 0.300
+    value: 0.220
     units: "m"
     min: 0.150
     max: 0.600
-    origin: "provisional"
+    origin: "measured"
     apply_condition: "restart_nav_and_urdf"
   track_width_m:
-    value: 0.300
+    value: 0.310
     units: "m"
     min: 0.150
     max: 0.600
-    origin: "provisional"
+    origin: "measured"
     apply_condition: "restart_nav_and_urdf"
   effective_track_width_m:
     value: 0.300
@@ -137,35 +137,42 @@ geometry:
     origin: "provisional"
     apply_condition: "restart_nav"
   wheel_width_m:
-    value: 0.025
+    value: 0.040
     units: "m"
     min: 0.010
     max: 0.080
-    origin: "provisional"
+    origin: "measured"
     apply_condition: "restart_urdf"
   chassis_length_m:
     value: 0.340
     units: "m"
     min: 0.180
     max: 0.800
-    origin: "provisional"
+    origin: "measured"
     apply_condition: "restart_nav_and_urdf"
   chassis_width_m:
-    value: 0.220
+    value: 0.240
     units: "m"
     min: 0.140
     max: 0.600
-    origin: "provisional"
+    origin: "measured"
     apply_condition: "restart_nav_and_urdf"
   chassis_height_m:
-    value: 0.060
+    value: 0.150
     units: "m"
     min: 0.020
     max: 0.300
-    origin: "provisional"
+    origin: "measured"
     apply_condition: "restart_urdf"
+  chassis_underside_height_m:
+    value: 0.090
+    units: "m"
+    min: 0.020
+    max: 0.400
+    origin: "provisional"     # Approximate platform clearance, not minimum obstacle clearance
+    apply_condition: "restart_nav_and_urdf"
   chassis_z_offset_m:
-    value: 0.060
+    value: 0.130                # 0.035 base_link height + 0.130 - 0.075 = ~0.090 m ground clearance
     units: "m"
     min: 0.010
     max: 0.300
@@ -214,19 +221,20 @@ geometry:
     origin: "provisional"
     apply_condition: "restart_urdf"
   footprint_polygon_m:
-    value: [[0.19, 0.175], [0.19, -0.175], [-0.19, -0.175], [-0.19, 0.175]]
+    value: [[0.170, 0.175], [0.170, -0.175], [-0.170, -0.175], [-0.170, 0.175]]
     units: "m"
-    origin: "provisional"
+    origin: "provisional"      # Nominal 0.340 x 0.350 m envelope; accessories may protrude
     apply_condition: "restart_nav"
 
 sensors:
   imu:
     frame_id: "imu_link"
     xyz_m:
-      value: [0.000, 0.000, 0.155]
+      value: [0.000, -0.010, 0.065] # X remains a documented zero proxy until chip offset is measured
       units: "m"
       origin: "provisional"
       apply_condition: "restart_urdf"
+    mounting_notes: "Board front edge is approximately x=+0.095 m, board centre y=-0.010 m, and sensor height is approximately z=0.065 m relative to axle-centred base_link. The actual chip offset from the board front edge is still unknown; do not treat x=0 as a measured chip location."
     rpy_rad:
       value: [0.000, 0.000, 0.000]
       units: "rad"
@@ -265,7 +273,7 @@ sensors:
     angle_compensate: true
     scan_frequency_hz: 10.0
     xyz_m:
-      value: [0.100, 0.000, 0.175]
+      value: [0.000, 0.000, 0.215] # Approx. 0.250 m scan plane above ground; height/yaw remain provisional
       units: "m"
       origin: "provisional"
       apply_condition: "restart_urdf"

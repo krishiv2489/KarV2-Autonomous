@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 import yaml
 
@@ -56,3 +57,14 @@ def test_nav2_velocity_chain_consistency() -> None:
     assert cm["base_frame_id"] == "base_footprint"
     assert nav2["amcl"]["ros__parameters"]["base_frame_id"] == "base_footprint"
     assert nav2["amcl"]["ros__parameters"]["set_initial_pose"] is False
+
+
+def test_nav2_footprint_matches_canonical_profile() -> None:
+    repo_root = BRINGUP_ROOT.parents[2]
+    profile = yaml.safe_load((repo_root / "config" / "robot_profile.yaml").read_text(encoding="utf-8"))
+    expected = profile["geometry"]["footprint_polygon_m"]["value"]
+    nav2 = _load("nav2_params.yaml")
+    local = ast.literal_eval(nav2["local_costmap"]["local_costmap"]["ros__parameters"]["footprint"])
+    global_ = ast.literal_eval(nav2["global_costmap"]["global_costmap"]["ros__parameters"]["footprint"])
+    assert local == expected
+    assert global_ == expected

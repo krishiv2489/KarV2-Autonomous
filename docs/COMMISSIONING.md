@@ -19,7 +19,7 @@ cd /home/krishiv/KarV2-Autonomous
 source /opt/ros/jazzy/setup.bash
 source /home/krishiv/uros_ws/install/setup.bash
 source ros_ws/install/setup.bash
-export ROS_DOMAIN_ID=42
+export ROS_DOMAIN_ID=0                 # verified native Agent DDS domain
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 
@@ -134,7 +134,8 @@ After the persistent RPLIDAR path is identified and with the rover still disarme
 ./scripts/bringup.sh --mode bench \
   --mcu-port /dev/karv2_esp32 \
   --mcu-baud 460800 \
-  --lidar-port /dev/karv2_rplidar
+  --lidar-port /dev/karv2_rplidar \
+  --launch-agent false --launch-lidar true
 ```
 
 The bringup starts disarmed and does not authorize wheel motion. Verify the scan stream and frame:
@@ -190,7 +191,7 @@ After PPR is measured, use actual tape-measured distance and actual physical tur
 ./scripts/calibrate.sh geometry --turns 2.0
 ```
 
-These operations require the appropriate later physical gate and a controlled, measured chassis movement. They must not be run with provisional PPR or guessed dimensions. Restart the navigation/URDF graph after accepting geometry changes.
+These operations require the appropriate later physical gate and a controlled, measured chassis movement. They must not be run with provisional PPR or guessed dimensions. Stop the current graph and rerun the appropriate `./scripts/bringup.sh` command after accepting geometry changes so URDF, `karv2_base`, and Nav2 reload the same profile. There is no `restart_nav_and_urdf` shell command.
 
 PID step tests are powered-wheel tests and are not part of non-actuating commissioning. They require a lifted, secured chassis, an independently verified cutoff, explicit operator authorization, and a finite single-wheel command:
 

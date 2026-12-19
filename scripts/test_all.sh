@@ -19,7 +19,9 @@ STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 REPORT_DIR="${REPO_ROOT}/artifacts/test_reports/${STAMP}"
 mkdir -p "${REPORT_DIR}"
 
-export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"
+# Keep native ROS tooling aligned with the Pi micro-ROS Agent's verified DDS
+# domain. Individual simulation tests intentionally override their own domain.
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
 export ROS_AUTOMATIC_DISCOVERY_RANGE="${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}"
 # The native Pi image is verified with Fast DDS.  The containerized Jazzy
 # regression image is verified with Cyclone DDS; select by execution surface

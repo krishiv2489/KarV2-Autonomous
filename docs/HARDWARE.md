@@ -24,14 +24,21 @@ Verify all wiring physically against this contract before energizing motor power
 - **IMU (`I2C_NUM_0`)**: `GPIO21` SDA, `GPIO22` SCL, 100 kHz. Address `0x68` (`0x69` fallback). Supports `WHO_AM_I = 0x70` (MPU6500-compatible, previously confirmed) and `0x68` (MPU6050).
 - **Reserved / Do Not Reuse**: `GPIO13` (former servo), `GPIO32`, `GPIO33` (reserved ADC), `GPIO1`/`GPIO3` (`UART0` micro-ROS USB serial).
 
-## 3. Sensors & Provisional Geometry
+## 3. Sensors & Measured Geometry
 
 - **Encoders**: Four single-channel LM393 optical encoders (rising edge PCNT, `1000 ns` glitch filter). Single-channel encoders cannot detect true direction during coasting, external spin, or reversal; firmware reports `dir_estimate = UNKNOWN` and withholds `measured_rpm` (`NaN`) whenever direction is ambiguous.
-- **Geometry (`config/robot_profile.yaml`, all marked `provisional` until measured)**:
-  - Wheel diameter: `0.070 m` nominal
-  - Wheelbase: `0.300 m` nominal
-  - Track width / effective track: `0.300 m` nominal
-  - Chassis envelope: `0.340 x 0.220 x 0.060 m` provisional
+- **Geometry (`config/robot_profile.yaml`)**:
+  - Frame: `0.340 x 0.240 x 0.150 m` (`length x width x height`), measured
+  - Approximate frame-platform underside: `0.090 m` above ground; this is not verified minimum obstacle clearance
+  - Wheel diameter/radius: `0.070 / 0.035 m`, measured geometry
+  - Axle-centre wheelbase: `0.220 m`, measured
+  - Tyre width: `0.040 m`, measured
+  - Physical wheel-centre track: `0.310 m`, measured from `0.270 m` inner tyre gap plus two `0.020 m` half-widths
+  - Effective skid-steer track: `0.300 m`, still provisional until the gated rotation test
+  - Nominal wheel envelope: `0.290 x 0.350 m`; nominal robot envelope: `0.340 x 0.350 m`, with accessory protrusions still unverified
+  - `base_footprint` is ground-centred; `base_link` is axle-centred at `z=0.035 m`; wheel joints use FL `(0.110, +0.155)`, FR `(0.110, -0.155)`, RL `(-0.110, +0.155)`, RR `(-0.110, -0.155)` m
+- **IMU mounting remains provisional**: the board measurements imply board front edge `x=+0.095 m`, centre `y=-0.010 m`, and approximate sensor height `z=0.065 m` relative to `base_link`; the actual chip x-offset is not known, so the profile keeps an explicitly provisional x proxy and must not be treated as a measured chip transform.
+- **LiDAR mounting remains provisional**: the profile now uses the measured approximate central placement and `z=0.215 m` relative to `base_link` (`0.250 m` above ground), but scan-plane height, yaw, roll, and pitch still require physical verification.
 
 ## 4. Power & Grounding Blockers
 

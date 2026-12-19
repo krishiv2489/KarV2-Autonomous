@@ -3,7 +3,7 @@
 ## 1. Blank Raspberry Pi 5 (Ubuntu Server 24.04 Noble ARM64) Setup
 
 1. Flash **Ubuntu Server 24.04 LTS (64-bit ARM64)** to microSD/NVMe and ensure a rated **5 V / 5 A USB-C PSU**.
-2. Copy this repository to `/home/karv2/KarV2-Autonomous` (or via `./scripts/deploy_pi.sh --host karv2@<pi-ip>`).
+2. Copy this repository to the selected Pi path. For the current Pi target use `./scripts/deploy_pi.sh --host krishiv@krishiv-pi.local --remote-dir /home/krishiv/KarV2-Autonomous`; review the pre-deploy backup before using `--sync-profile`.
 3. Inspect the dry-run setup plan, then run the idempotent installer after authorizing its system changes:
    ```bash
    ./scripts/bootstrap_pi.sh --dry-run

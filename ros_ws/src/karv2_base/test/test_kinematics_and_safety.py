@@ -112,6 +112,22 @@ def test_skid_steer_odometry_truthfulness_and_slip() -> None:
     )
     assert r0.available and r0.reason == "baseline_initialized"
 
+    # Low-speed reverse motion must use the MCU direction estimate to sign
+    # monotonically increasing single-channel counts; it must not become a
+    # false forward displacement merely because the count delta is positive.
+    reverse_odom = SkidSteerOdometry(0.070, 0.300, (200.0, 200.0, 200.0, 200.0))
+    reverse_odom.update(
+        boot_id=1, mcu_stamp_us=1_000_000, encoder_valid=(1, 1, 1, 1),
+        dir_estimate=(DIR_ZERO, DIR_ZERO, DIR_ZERO, DIR_ZERO), encoder_count=(0, 0, 0, 0),
+    )
+    r_reverse = reverse_odom.update(
+        boot_id=1, mcu_stamp_us=1_100_000, encoder_valid=(1, 1, 1, 1),
+        dir_estimate=(DIR_REVERSE, DIR_REVERSE, DIR_REVERSE, DIR_REVERSE),
+        encoder_count=(2, 2, 2, 2), imu_gz_rad_s=0.0,
+    )
+    assert r_reverse.available
+    assert r_reverse.x_m == pytest.approx(-(2.0 / 200.0) * math.pi * 0.070, abs=1e-9)
+
     # Unknown direction with non-zero counts refuses displacement
     r_unk = odom.update(
         boot_id=1, mcu_stamp_us=1_100_000, encoder_valid=(1, 1, 1, 1),

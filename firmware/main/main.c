@@ -763,7 +763,7 @@ void app_main(void)
         (void)kv2_motor_hw_force_zero();
     }
 
-    rmw_uros_set_custom_transport(
+    const rmw_ret_t transport_rc = rmw_uros_set_custom_transport(
         true,
         (void *)&g_uart_port,
         kv2_serial_open,
@@ -771,11 +771,25 @@ void app_main(void)
         kv2_serial_write,
         kv2_serial_read);
 
-    xTaskCreate(
+    if (transport_rc != RMW_RET_OK) {
+        lock_ctrl();
+        kv2_control_on_agent_lost(&g_control, now_ms());
+        unlock_ctrl();
+        (void)kv2_motor_hw_force_zero();
+        return;
+    }
+
+    if (xTaskCreate(
         uros_task,
         "kv2_uros",
         CONFIG_MICRO_ROS_APP_STACK,
         NULL,
         CONFIG_MICRO_ROS_APP_TASK_PRIO,
-        NULL);
+        NULL) != pdPASS) {
+        /* Do not silently run a motor-control task without its host watchdog. */
+        lock_ctrl();
+        kv2_control_on_agent_lost(&g_control, now_ms());
+        unlock_ctrl();
+        (void)kv2_motor_hw_force_zero();
+    }
 }

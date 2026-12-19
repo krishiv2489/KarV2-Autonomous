@@ -62,7 +62,7 @@ if [[ -e /dev/karv2_esp32 && -e /dev/karv2_rplidar ]]; then
 fi
 
 export KARV2_REPO_ROOT="${REPO_ROOT}"
-export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
 export ROS_AUTOMATIC_DISCOVERY_RANGE="${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}"
 export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
 EXTRA_ARGS=(doctor)

@@ -80,7 +80,20 @@ class KarV2MissionNode(Node):
         self._cov_xy_max = float(mission_cfg["limits"].get("pose_cov_xy_max_m2", self._cov_xy_max))
         self._cov_yaw_max = float(mission_cfg["limits"].get("pose_cov_yaw_max_rad2", self._cov_yaw_max))
 
-        self._engine = MissionEngine(mission_cfg, allow_sim_draft=self._allow_sim_draft)
+        if robot_summary is not None:
+            # Mission finish checks use the profile's nominal envelope.  The
+            # bounding half-extents remain conservative for a non-rectangular
+            # future profile while keeping geometry single-sourced.
+            half_len = max(abs(point[0]) for point in robot_summary.footprint_polygon_m)
+            half_width = max(abs(point[1]) for point in robot_summary.footprint_polygon_m)
+        else:
+            half_len, half_width = 0.17, 0.175
+        self._engine = MissionEngine(
+            mission_cfg,
+            allow_sim_draft=self._allow_sim_draft,
+            robot_half_len_m=half_len,
+            robot_half_width_m=half_width,
+        )
         self._lock = threading.Lock()
         self._tf_buffer = Buffer()
         self._tf_listener = TransformListener(self._tf_buffer, self)

@@ -48,7 +48,7 @@ class KarV2SimMcuNode(Node):
         self.declare_parameter("effective_track_width_m", 0.300)
         self.declare_parameter("sim_ppr", 200.0)
         self.declare_parameter("publish_scan", True)
-        self.declare_parameter("laser_offset_x_m", 0.100)
+        self.declare_parameter("laser_offset_x_m", 0.0)
 
         self._x = float(self.get_parameter("start_x_m").value)
         self._y = float(self.get_parameter("start_y_m").value)

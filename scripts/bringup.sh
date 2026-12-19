@@ -10,6 +10,8 @@ MCU_BAUD="460800"
 LIDAR_PORT="/dev/karv2_rplidar"
 ALLOW_SIM_DRAFT="false"
 USE_RVIZ="false"
+LAUNCH_AGENT="true"
+LAUNCH_LIDAR="true"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -26,8 +28,10 @@ while [[ $# -gt 0 ]]; do
     --lidar-port) LIDAR_PORT="$2"; shift 2 ;;
     --allow-sim-draft) ALLOW_SIM_DRAFT="true"; shift ;;
     --rviz) USE_RVIZ="true"; shift ;;
+    --launch-agent) LAUNCH_AGENT="$2"; shift 2 ;;
+    --launch-lidar) LAUNCH_LIDAR="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: bringup.sh --mode {bench,mapping,localize,mission,sim} [--map <yaml>] [--mission-profile <yaml>] [--mcu-port <dev>] [--mcu-baud 460800] [--lidar-port <dev>] [--allow-sim-draft] [--rviz]"
+      echo "Usage: bringup.sh --mode {bench,mapping,localize,mission,sim} [--map <yaml>] [--mission-profile <yaml>] [--mcu-port <dev>] [--mcu-baud 460800] [--lidar-port <dev>] [--launch-agent true|false] [--launch-lidar true|false] [--allow-sim-draft] [--rviz]"
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -38,6 +42,9 @@ case "$MODE" in
   bench|mapping|localize|mission|sim) ;;
   *) echo "ERROR: Invalid --mode '$MODE'. Use bench|mapping|localize|mission|sim" >&2; exit 2 ;;
 esac
+
+case "$LAUNCH_AGENT" in true|false) ;; *) echo "ERROR: --launch-agent must be true or false." >&2; exit 2 ;; esac
+case "$LAUNCH_LIDAR" in true|false) ;; *) echo "ERROR: --launch-lidar must be true or false." >&2; exit 2 ;; esac
 
 if [[ -z "$MISSION_PROFILE" ]]; then
   MISSION_PROFILE="${REPO_ROOT}/config/mission_igvc_draft.yaml"
@@ -55,14 +62,21 @@ if [[ "$MODE" == "mission" && ! -f "$MISSION_PROFILE" ]]; then
   exit 1
 fi
 if [[ "$MODE" != "sim" ]]; then
-  if [[ ! -e "$MCU_PORT" || ! -e "$LIDAR_PORT" ]]; then
-    echo "ERROR: Serial devices missing (mcu=$MCU_PORT, lidar=$LIDAR_PORT). Run ./scripts/doctor.sh." >&2
+  if [[ ! -e "$MCU_PORT" ]]; then
+    echo "ERROR: MCU serial device missing (mcu=$MCU_PORT). Run ./scripts/doctor.sh." >&2
+    exit 1
+  fi
+  if [[ "$LAUNCH_LIDAR" == "true" && ! -e "$LIDAR_PORT" ]]; then
+    echo "ERROR: LiDAR serial device missing (lidar=$LIDAR_PORT) while --launch-lidar=true. Run ./scripts/doctor.sh or disable LiDAR launch." >&2
     exit 1
   fi
 fi
 
 # Local-only DDS discovery by default (never expose unauthenticated control to shared LAN)
-export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"
+# The native micro-ROS Agent on the verified Pi publishes its proxy entities
+# in DDS domain 0. Keep live ROS clients aligned unless an Agent is explicitly
+# configured for another domain in the same shell/service environment.
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
 export ROS_AUTOMATIC_DISCOVERY_RANGE="${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}"
 export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
 export KARV2_REPO_ROOT="${REPO_ROOT}"
@@ -71,13 +85,17 @@ LAUNCH_ARGS=(
   "mode:=${MODE}"
   "robot_profile:=${ROBOT_PROFILE}"
   "mission_profile:=${MISSION_PROFILE}"
-  "map_yaml:=${MAP_YAML}"
   "mcu_port:=${MCU_PORT}"
   "mcu_baud:=${MCU_BAUD}"
   "lidar_port:=${LIDAR_PORT}"
   "allow_sim_draft:=${ALLOW_SIM_DRAFT}"
   "use_rviz:=${USE_RVIZ}"
+  "launch_agent:=${LAUNCH_AGENT}"
+  "launch_lidar:=${LAUNCH_LIDAR}"
 )
+if [[ -n "$MAP_YAML" ]]; then
+  LAUNCH_ARGS+=("map_yaml:=${MAP_YAML}")
+fi
 
 if [[ -f /opt/ros/jazzy/setup.bash ]]; then
   set +u

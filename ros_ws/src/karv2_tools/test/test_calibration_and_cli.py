@@ -9,6 +9,7 @@ import pytest
 from rclpy.serialization import serialize_message
 
 from karv2_interfaces.msg import ImuRaw, McuStatus, WheelCommand, WheelState
+from karv2_interfaces.srv import McuConfig
 from karv2_tools.calibration_math import (
     analyze_step_response,
     compute_braking_distance_m,
@@ -18,7 +19,7 @@ from karv2_tools.calibration_math import (
     compute_wheel_diameter_from_roll,
     estimate_serial_bandwidth,
 )
-from karv2_tools.cli import main as cli_main
+from karv2_tools.cli import _config_matches_profile, main as cli_main
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -30,6 +31,10 @@ def test_calibration_math_ppr_imu_geometry_and_step() -> None:
 
     with pytest.raises(ValueError):
         compute_ppr_from_samples([(0, 200, 1.0)])  # < 2 samples
+
+    spread = compute_ppr_from_samples([(0, 200, 1.0), (0, 400, 1.0)])
+    assert spread.acceptable is False
+    assert spread.warning is not None
 
     gyros = [(0.01, -0.02, 0.005) for _ in range(25)]
     accels = [(0.0, 0.0, 9.81) for _ in range(25)]
@@ -133,6 +138,31 @@ def test_cli_parser_clear_invert_and_pid_options() -> None:
 
     ns_pid = parser.parse_args(["calibrate", "pid", "--wheel", "ALL", "--kp", "0.4", "--ki", "0.9", "--yes"])
     assert ns_pid.cal_cmd == "pid" and ns_pid.wheel == "ALL" and ns_pid.kp == 0.4 and ns_pid.ki == 0.9
+
+    ns_diag = parser.parse_args(["diagnostics", "--duration-s", "2", "--require-scan", "--json"])
+    assert ns_diag.command == "diagnostics"
+    assert ns_diag.duration_s == 2.0 and ns_diag.require_scan is True and ns_diag.json is True
+
+
+def test_mcu_config_sync_requires_matching_readback() -> None:
+    from karv2_base.config_loader import load_and_validate_robot_profile
+    from karv2_tools.cli import _robot_profile_path
+
+    raw, _ = load_and_validate_robot_profile(_robot_profile_path(None))
+    response = McuConfig.Response()
+    response.accepted = True
+    response.persisted = True
+    response.encoder_ppr = list(raw["wheels"]["encoder_ppr"]["value"])
+    response.motor_invert = list(raw["wheels"]["motor_invert"]["value"])
+    for field in ("pid_kp", "pid_ki", "pid_kd", "pid_ff"):
+        setattr(response, field, list(raw["wheels"][field]["value"]))
+    for field in ("max_duty_pct", "watchdog_ms", "reversal_deadtime_ms", "stall_timeout_ms", "stall_min_delta_counts"):
+        setattr(response, field, raw["mcu"][field]["value"])
+    response.max_rpm = raw["mcu"]["max_rpm"]["value"]
+
+    assert _config_matches_profile(response, raw)
+    response.max_rpm += 1.0
+    assert not _config_matches_profile(response, raw)
 
 
 def test_cli_status_and_mission_json_serialize_numpy_ros_arrays(monkeypatch, capsys) -> None:

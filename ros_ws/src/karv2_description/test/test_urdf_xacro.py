@@ -59,7 +59,7 @@ def test_urdf_tf_chain_and_wheels() -> None:
     assert joints["laser_optical_joint"].find("child").attrib["link"] == "laser"
 
     fl_xyz = tuple(float(v) for v in joints["front_left_wheel_joint"].find("origin").attrib["xyz"].split())
-    assert fl_xyz == pytest.approx((0.15, 0.15, 0.0), abs=1e-6)
+    assert fl_xyz == pytest.approx((0.11, 0.155, 0.0), abs=1e-6)
     axis = tuple(float(v) for v in joints["front_left_wheel_joint"].find("axis").attrib["xyz"].split())
     assert axis == pytest.approx((0.0, 1.0, 0.0), abs=1e-6)
 

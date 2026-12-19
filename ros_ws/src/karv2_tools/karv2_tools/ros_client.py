@@ -55,6 +55,16 @@ class KarV2RosClient:
 
         self.imu_samples: list[ImuRaw] = []
         self.wheel_samples: list[WheelState] = []
+        self._stream_stats = {
+            name: {
+                "count": 0,
+                "first_mono": None,
+                "last_mono": None,
+                "last_mcu_stamp_us": None,
+                "nonmonotonic_mcu_timestamps": 0,
+            }
+            for name in ("status", "wheel", "imu", "scan")
+        }
 
         self.node.create_subscription(McuStatus, "/karv2/mcu/status", self._on_mcu_status, 10)
         self.node.create_subscription(WheelState, "/karv2/mcu/wheel_state", self._on_wheel_state, qos_profile_sensor_data)
@@ -90,11 +100,13 @@ class KarV2RosClient:
 
     def _on_mcu_status(self, msg: McuStatus) -> None:
         with self._lock:
+            self._record_stream_locked("status", int(msg.mcu_stamp_us))
             self.mcu_status = msg
             self.mcu_status_ts = time.monotonic()
 
     def _on_wheel_state(self, msg: WheelState) -> None:
         with self._lock:
+            self._record_stream_locked("wheel", int(msg.mcu_stamp_us))
             self.wheel_state = msg
             self.wheel_state_ts = time.monotonic()
             if len(self.wheel_samples) > 400:
@@ -103,6 +115,7 @@ class KarV2RosClient:
 
     def _on_imu(self, msg: ImuRaw) -> None:
         with self._lock:
+            self._record_stream_locked("imu", int(msg.mcu_stamp_us))
             self.imu_raw = msg
             self.imu_raw_ts = time.monotonic()
             if len(self.imu_samples) > 500:
@@ -111,6 +124,7 @@ class KarV2RosClient:
 
     def _on_scan(self, msg: LaserScan) -> None:
         with self._lock:
+            self._record_stream_locked("scan", None)
             self.scan = msg
             self.scan_ts = time.monotonic()
 
@@ -123,6 +137,38 @@ class KarV2RosClient:
         with self._lock:
             self.mission_status = msg
             self.mission_status_ts = time.monotonic()
+
+    def _record_stream_locked(self, name: str, mcu_stamp_us: int | None) -> None:
+        stats = self._stream_stats[name]
+        now = time.monotonic()
+        stats["count"] += 1
+        if stats["first_mono"] is None:
+            stats["first_mono"] = now
+        stats["last_mono"] = now
+        if mcu_stamp_us is not None:
+            previous = stats["last_mcu_stamp_us"]
+            if previous is not None and mcu_stamp_us <= previous:
+                stats["nonmonotonic_mcu_timestamps"] += 1
+            stats["last_mcu_stamp_us"] = mcu_stamp_us
+
+    def stream_stats(self) -> dict[str, dict[str, float | int | None]]:
+        """Return bounded arrival-rate and timestamp-freshness diagnostics."""
+        now = time.monotonic()
+        with self._lock:
+            result: dict[str, dict[str, float | int | None]] = {}
+            for name, raw in self._stream_stats.items():
+                count = int(raw["count"])
+                first = raw["first_mono"]
+                last = raw["last_mono"]
+                span = (float(last) - float(first)) if first is not None and last is not None else 0.0
+                result[name] = {
+                    "count": count,
+                    "observed_hz": ((count - 1) / span) if count >= 2 and span > 0.0 else 0.0,
+                    "age_s": (now - float(last)) if last is not None else None,
+                    "last_mcu_stamp_us": raw["last_mcu_stamp_us"],
+                    "nonmonotonic_mcu_timestamps": int(raw["nonmonotonic_mcu_timestamps"]),
+                }
+            return result
 
     def snapshot(self) -> dict[str, Any]:
         now = time.monotonic()

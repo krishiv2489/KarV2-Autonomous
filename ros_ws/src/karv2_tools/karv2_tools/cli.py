@@ -6,6 +6,7 @@ import argparse
 import copy
 import datetime as dt
 import json
+import math
 import os
 import shutil
 import signal
@@ -21,7 +22,7 @@ from karv2_base.config_loader import (
     save_robot_profile_with_backup,
     validate_mission_profile,
 )
-from karv2_interfaces.msg import WheelCommand
+from karv2_interfaces.msg import WheelCommand, WheelState
 from karv2_interfaces.srv import McuConfig, McuWheelTest, MissionCommand, SupervisorArm
 
 from .calibration_math import (
@@ -34,6 +35,7 @@ from .calibration_math import (
 
 WHEEL_NAMES = ("FL", "FR", "RL", "RR")
 CLI_DISCOVERY_TIMEOUT_S = 5.0
+CALIBRATION_MAX_TOPIC_AGE_S = 0.5
 
 
 def _default_repo_root() -> Path:
@@ -56,6 +58,54 @@ def _robot_profile_path(args: argparse.Namespace) -> Path:
 
 def _mission_profile_path(args: argparse.Namespace) -> Path:
     return Path(args.mission_profile) if getattr(args, "mission_profile", None) else (_default_repo_root() / "config" / "mission_igvc_draft.yaml")
+
+
+def _fresh_disarmed_wheel_state(cli, *, label: str) -> WheelState | None:
+    snap = cli.snapshot()
+    ws = snap.get("wheel_state")
+    age = snap.get("wheel_age_s")
+    status = snap.get("mcu_status")
+    if ws is None or age is None or float(age) > CALIBRATION_MAX_TOPIC_AGE_S:
+        print(f"ERROR: {label} requires fresh /karv2/mcu/wheel_state telemetry (age={age}).", file=sys.stderr)
+        return None
+    if status is None or int(status.state) != WheelState.STATE_DISARMED:
+        state = int(status.state) if status is not None else "unknown"
+        print(f"ERROR: {label} requires MCU DISARMED state (state={state}).", file=sys.stderr)
+        return None
+    if bool(status.wheel_test_active):
+        print(f"ERROR: {label} cannot run while a wheel test is active.", file=sys.stderr)
+        return None
+    return ws
+
+
+def _config_matches_profile(response: Any, raw_profile: dict[str, Any]) -> bool:
+    if response is None or not bool(response.accepted) or not bool(response.persisted):
+        return False
+
+    def _close(actual: Any, expected: Any) -> bool:
+        return math.isclose(float(actual), float(expected), rel_tol=1e-5, abs_tol=1e-4)
+
+    expected = raw_profile["wheels"]
+    for actual_values, expected_entry in (
+        (response.encoder_ppr, expected["encoder_ppr"]),
+        (response.pid_kp, expected["pid_kp"]),
+        (response.pid_ki, expected["pid_ki"]),
+        (response.pid_kd, expected["pid_kd"]),
+        (response.pid_ff, expected["pid_ff"]),
+    ):
+        if len(actual_values) != 4 or any(not _close(a, e) for a, e in zip(actual_values, expected_entry["value"])):
+            return False
+    if list(response.motor_invert) != [int(x) for x in expected["motor_invert"]["value"]]:
+        return False
+    mcu = raw_profile["mcu"]
+    return (
+        int(response.max_duty_pct) == int(mcu["max_duty_pct"]["value"])
+        and _close(response.max_rpm, mcu["max_rpm"]["value"])
+        and int(response.watchdog_ms) == int(mcu["watchdog_ms"]["value"])
+        and int(response.reversal_deadtime_ms) == int(mcu["reversal_deadtime_ms"]["value"])
+        and int(response.stall_timeout_ms) == int(mcu["stall_timeout_ms"]["value"])
+        and int(response.stall_min_delta_counts) == int(mcu["stall_min_delta_counts"]["value"])
+    )
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
@@ -158,6 +208,58 @@ def _cmd_status(args: argparse.Namespace) -> int:
         return 0 if ms is not None else 1
     finally:
         cli.close(release_manual_motion=False)
+
+
+def _cmd_diagnostics(args: argparse.Namespace) -> int:
+    from .ros_client import KarV2RosClient
+
+    if not math.isfinite(args.duration_s) or not 1.0 <= args.duration_s <= 120.0:
+        print("ERROR: --duration-s must be between 1 and 120 seconds.", file=sys.stderr)
+        return 2
+    raw, summary = load_and_validate_robot_profile(_robot_profile_path(args))
+    targets = {
+        "status": float(raw["mcu"]["status_hz"]),
+        "wheel": float(raw["mcu"]["wheel_state_hz"]),
+        "imu": float(raw["mcu"]["imu_hz"]),
+        "scan": float(raw["sensors"]["lidar"].get("scan_frequency_hz", 0.0)),
+    }
+    cli = KarV2RosClient()
+    try:
+        deadline = time.monotonic() + args.duration_s
+        while time.monotonic() < deadline:
+            time.sleep(0.1)
+        streams = cli.stream_stats()
+    finally:
+        cli.close(release_manual_motion=False)
+
+    report: dict[str, Any] = {
+        "duration_s": args.duration_s,
+        "profile_revision": summary.revision,
+        "streams": {},
+    }
+    required = {"status", "wheel", "imu"}
+    if args.require_scan:
+        required.add("scan")
+    all_ok = True
+    for name, stats in streams.items():
+        target = targets[name]
+        observed = float(stats["observed_hz"] or 0.0)
+        count = int(stats["count"] or 0)
+        within = count >= 2 and target > 0.0 and abs(observed - target) / target <= 0.20
+        present = count > 0
+        ok = bool(within) if name in required else present
+        if name in required and not ok:
+            all_ok = False
+        report["streams"][name] = {
+            **stats,
+            "target_hz": target,
+            "within_20pct": within,
+            "required": name in required,
+            "ok": ok,
+        }
+    report["ok"] = all_ok
+    print(json.dumps(report, indent=2))
+    return 0 if all_ok else 1
 
 
 def _cmd_stop(args: argparse.Namespace) -> int:
@@ -288,7 +390,10 @@ def _sync_profile_to_mcu(cli, raw_profile: dict[str, Any]) -> bool:
         stall_min_delta_counts=int(raw_profile["mcu"]["stall_min_delta_counts"]["value"]),
     )
     res = cli.write_mcu_config(req)
-    return bool(res and res.accepted and res.persisted)
+    if res is None or not res.accepted or not res.persisted:
+        return False
+    readback = cli.read_mcu_config()
+    return _config_matches_profile(readback, raw_profile)
 
 
 def _cmd_calibrate(args: argparse.Namespace) -> int:
@@ -310,7 +415,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
                 samples: list[tuple[int, int, float]] = []
                 for s_idx in range(args.samples):
                     input(f"[{wname} sample {s_idx + 1}/{args.samples}] Mark wheel reference, ensure disarmed, press Enter to capture START count...")
-                    ws0 = cli.snapshot()["wheel_state"]
+                    ws0 = _fresh_disarmed_wheel_state(cli, label=f"{wname} encoder sample start")
                     if ws0 is None or not bool(ws0.encoder_valid[idx]):
                         print(f"No valid /karv2/mcu/wheel_state encoder reading for {wname}!", file=sys.stderr)
                         return 1
@@ -321,7 +426,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
                     except ValueError:
                         print(f"Invalid turns value: {turns_txt!r}", file=sys.stderr)
                         return 2
-                    ws1 = cli.snapshot()["wheel_state"]
+                    ws1 = _fresh_disarmed_wheel_state(cli, label=f"{wname} encoder sample end")
                     if ws1 is None or not bool(ws1.encoder_valid[idx]):
                         print(f"Lost /karv2/mcu/wheel_state encoder reading for {wname}!", file=sys.stderr)
                         return 1
@@ -334,8 +439,9 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
                     print(f"ERROR: {exc}", file=sys.stderr)
                     return 2
                 print(f"  Result {wname}: mean_ppr={res.mean_ppr:.2f}, spread={res.spread_pct:.2f}%")
-                if res.warning:
-                    print(f"  WARNING: {res.warning}")
+                if res.warning or res.mean_ppr < 1.0:
+                    print(f"  REJECTED: {res.warning or 'mean PPR is below 1.0 count/rev'}", file=sys.stderr)
+                    return 2
                 updated["wheels"]["encoder_ppr"]["value"][idx] = round(res.mean_ppr, 3)
             updated["wheels"]["encoder_ppr"]["origin"] = "measured"
 
@@ -354,6 +460,9 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
             updated["wheels"]["motor_invert"]["origin"] = "measured"
 
         elif args.cal_cmd == "imu":
+            if not math.isfinite(args.duration_s) or args.duration_s < 1.0:
+                print("ERROR: --duration-s must be at least 1 second.", file=sys.stderr)
+                return 2
             print(f"Collecting stationary IMU samples for {args.duration_s:.1f}s (keep rover completely still)...")
             with cli._lock:
                 cli.imu_samples.clear()
@@ -369,10 +478,14 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
             print(json.dumps({
                 "samples": res.sample_count,
                 "gyro_bias_rad_s": [round(x, 6) for x in res.gyro_bias_rad_s],
+                "accel_mean_m_s2": [round(x, 5) for x in res.accel_mean_m_s2],
                 "gravity_norm": round(res.gravity_norm_m_s2, 4),
                 "z_up_aligned": res.z_up_aligned,
                 "warnings": res.warnings,
             }, indent=2))
+            if res.warnings:
+                print("IMU calibration was not saved: resolve every stationary-capture warning and rerun.", file=sys.stderr)
+                return 2
             updated["sensors"]["imu"]["gyro_bias_rad_s"]["value"] = [round(x, 6) for x in res.gyro_bias_rad_s]
             updated["sensors"]["imu"]["gyro_bias_rad_s"]["origin"] = "measured"
             updated["sensors"]["imu"]["gyro_variance_rad2_s2"]["value"] = round(max(res.gyro_variance_rad2_s2), 6)
@@ -383,13 +496,13 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
                 print("Specify --measured-distance-m and/or --turns.", file=sys.stderr)
                 return 2
             if args.measured_distance_m is not None:
-                ws0 = cli.snapshot()["wheel_state"]
+                ws0 = _fresh_disarmed_wheel_state(cli, label="straight-roll geometry calibration")
                 if ws0 is None or not all(bool(x) for x in ws0.encoder_valid):
                     print("No valid WheelState telemetry!", file=sys.stderr)
                     return 1
                 c0 = list(ws0.encoder_count)
                 input(f"Roll rover straight forward exactly {args.measured_distance_m:.3f} m and press Enter...")
-                ws1 = cli.snapshot()["wheel_state"]
+                ws1 = _fresh_disarmed_wheel_state(cli, label="straight-roll geometry calibration end")
                 if ws1 is None or not all(bool(x) for x in ws1.encoder_valid):
                     print("Lost WheelState telemetry!", file=sys.stderr)
                     return 1
@@ -403,13 +516,13 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
                 updated["geometry"]["wheel_diameter_m"]["value"] = round(d_new, 5)
                 updated["geometry"]["wheel_diameter_m"]["origin"] = "measured"
             if args.turns is not None:
-                ws0 = cli.snapshot()["wheel_state"]
+                ws0 = _fresh_disarmed_wheel_state(cli, label="rotation geometry calibration")
                 if ws0 is None or not all(bool(x) for x in ws0.encoder_valid):
                     print("No valid WheelState telemetry!", file=sys.stderr)
                     return 1
                 c0 = list(ws0.encoder_count)
                 input(f"Rotate rover in-place exactly {args.turns:.2f} full CCW turns and press Enter...")
-                ws1 = cli.snapshot()["wheel_state"]
+                ws1 = _fresh_disarmed_wheel_state(cli, label="rotation geometry calibration end")
                 if ws1 is None or not all(bool(x) for x in ws1.encoder_valid):
                     print("Lost WheelState telemetry!", file=sys.stderr)
                     return 1
@@ -658,6 +771,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     st = sub.add_parser("status")
     st.set_defaults(func=_cmd_status)
+
+    diag = sub.add_parser("diagnostics")
+    diag.add_argument("--duration-s", type=float, default=10.0)
+    diag.add_argument("--require-scan", action="store_true")
+    diag.add_argument("--json", action="store_true")
+    diag.set_defaults(func=_cmd_diagnostics)
 
     stp = sub.add_parser("stop")
     stp.set_defaults(func=_cmd_stop)

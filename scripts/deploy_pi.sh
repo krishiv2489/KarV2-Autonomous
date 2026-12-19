@@ -4,8 +4,9 @@
 set -euo pipefail
 
 HOST=""
-REMOTE_DIR="/home/karv2/KarV2-Autonomous"
+REMOTE_DIR="/home/krishiv/KarV2-Autonomous"
 DRY_RUN=0
+SYNC_PROFILE=0
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -15,8 +16,10 @@ while [[ $# -gt 0 ]]; do
     --host) HOST="$2"; shift 2 ;;
     --remote-dir) REMOTE_DIR="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --sync-profile) SYNC_PROFILE=1; shift ;;
     -h|--help)
-      echo "Usage: deploy_pi.sh --host <user@pi_host> [--remote-dir /home/karv2/KarV2-Autonomous] [--dry-run]"
+      echo "Usage: deploy_pi.sh --host <user@pi_host> [--remote-dir /home/krishiv/KarV2-Autonomous] [--dry-run] [--sync-profile]"
+      echo "  --sync-profile  overwrite only config/robot_profile.yaml after the protected backup"
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -76,5 +79,22 @@ rsync "${RSYNC_OPTS[@]}" \
 rsync "${RSYNC_OPTS[@]}" \
   --ignore-existing \
   "${REPO_ROOT}/maps/" "${HOST}:${REMOTE_DIR}/maps/"
+
+if [[ "$SYNC_PROFILE" -eq 1 ]]; then
+  echo "=== Updating canonical robot profile on ${HOST} (protected backup already created) ==="
+  rsync "${RSYNC_OPTS[@]}" \
+    "${REPO_ROOT}/config/robot_profile.yaml" "${HOST}:${REMOTE_DIR}/config/robot_profile.yaml"
+  echo "=== Verifying deployed robot profile identity ==="
+  LOCAL_PROFILE_SHA="$(sha256sum "${REPO_ROOT}/config/robot_profile.yaml" | awk '{print $1}')"
+  REMOTE_PROFILE_SHA="$(ssh -o ConnectTimeout=8 "$HOST" "sha256sum '${REMOTE_DIR}/config/robot_profile.yaml'" | awk '{print $1}')"
+  echo "local : ${LOCAL_PROFILE_SHA}"
+  echo "remote: ${REMOTE_PROFILE_SHA}"
+  if [[ "${LOCAL_PROFILE_SHA}" != "${REMOTE_PROFILE_SHA}" ]]; then
+    echo "ERROR: deployed robot profile SHA-256 does not match local profile." >&2
+    exit 1
+  fi
+else
+  echo "Canonical robot profile was preserved on ${HOST}; pass --sync-profile after reviewing the backup to deploy the current profile."
+fi
 
 echo "Deploy complete; existing remote config, maps, calibration, and recovery backups were preserved. On Pi run: cd ${REMOTE_DIR} && ./scripts/build_all.sh --mode ros && ./scripts/doctor.sh"
