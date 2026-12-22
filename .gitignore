@@ -36,3 +36,11 @@ config/local/
 *.swp
 *~
 .DS_Store
+.env
+secrets.h
+build/
+install/
+log/
+__pycache__/
+*.bag
+*.mcap
