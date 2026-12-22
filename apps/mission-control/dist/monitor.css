@@ -1,0 +1,18 @@
+*{box-sizing:border-box}body{background:#090f16;color:#edf4fd;margin:0;font:15px system-ui,sans-serif}
+header,.bar,dl{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{padding:17px 3%;background:#0e1721;border-bottom:1px solid #24313e;font-size:19px}header span,dt,footer,pre,p{color:#9aadc1}
+a,small,summary{color:#60efd1;font-size:14px}a{text-decoration:none}small{letter-spacing:2px;font-size:11px}
+main{width:min(94%,1660px);margin:26px auto}h1{font-size:clamp(24px,3vw,34px);letter-spacing:-1px;margin:3px 0}h2{font-size:17px;margin:0}
+button{background:#172534;border:1px solid #35445a;border-radius:7px;padding:8px 11px;color:#ebf5ff;cursor:pointer;margin:3px}
+button:hover{border-color:#60efd1}button:disabled{opacity:.4}strong,section span{font:13px monospace;color:#ffbe71}strong{margin-right:10px}
+[data-state=recent]{color:#60efd1}[data-state=sample],[data-state=cached]{color:#78c2ff}
+details{margin:15px 0}summary{cursor:pointer}p{line-height:1.6;max-width:920px}code{color:#e9f5ff}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:14px 0}
+.metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+section{background:#101a25;border:1px solid #273746;padding:16px;border-radius:13px;overflow-wrap:anywhere}
+canvas{display:block;width:100%;margin:14px 0 9px;background:#09121c;border-radius:8px}
+footer{font-size:13px}dl{font:14px monospace;border-bottom:1px solid #213040;padding:8px 0;margin:0}dd{margin:0}
+.overflow{overflow:auto}table{width:100%;border-collapse:collapse;text-align:right;margin:12px 0;font:14px monospace}
+td,th{padding:10px 5px;border-bottom:1px solid #273746}th{color:#9aadc1;font-weight:400}td:first-child,th:first-child{text-align:left}pre{white-space:pre-wrap;max-height:175px;overflow:auto}
+@media(max-width:950px){.grid,.metrics{grid-template-columns:1fr}section{padding:12px}strong{display:block;margin:6px 0}}
+.camera{grid-column:1/-1}.camera canvas{max-height:48vh;object-fit:contain}.camera canvas[hidden]{display:none}.camera footer{margin-top:8px}

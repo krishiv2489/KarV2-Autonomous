@@ -257,7 +257,7 @@
   }
  })
  on('library',()=>{
-  pauseRun();openPanel('Mission library','<div id="mlist"></div><div class="mform"><button id="inspectOdom">Inspect ROS 2 odometry</button><a href="KarV2-integration.zip" download style="color:var(--teal)">Download integration kit · ZIP</a></div><div class="mform"><p>Offline lab missions · Coordinates in metres, JSON Y increases downwards.</p><button id="downloadMission">Export mission JSON</button><label>Import JSON<input type="file" id="readMission" accept=".json"></label><p id="editError"></p></div>')
+  pauseRun();openPanel('Mission library','<a href="monitor.html" target="_blank" rel="noopener" style="color:var(--teal)">Open ROS 2 sensor console ↗</a><div id="mlist"></div><div class="mform"><button id="inspectOdom">Inspect ROS 2 odometry</button><a href="KarV2-integration.zip" download style="color:var(--teal)">Download integration kit · ZIP</a></div><div class="mform"><p>Offline lab missions · Coordinates in metres, JSON Y increases downwards.</p><button id="downloadMission">Export mission JSON</button><label>Import JSON<input type="file" id="readMission" accept=".json"></label><p id="editError"></p></div>')
   let stored=[];try{stored=records()}catch{}
   for(let {m,date} of [{m:M.demo()},...stored]){
    const el=document.createElement('div');el.className='mlib'
@@ -332,3 +332,7 @@
  })
  compose();choose('select');$('#missions').click();requestAnimationFrame(frame)
 })()
+if(location.hash==='#sample-stop'){
+ $('#replay').click()
+ $('#incident').click()
+}

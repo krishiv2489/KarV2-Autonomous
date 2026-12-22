@@ -165,7 +165,7 @@
     ['Sudden stop','Compare the first fault timestamp with encoder progress, command expiry, boot ID and supply voltage.'],
     ['Pi shuts down','Correlate power and undervoltage logs with camera and scan startup. Confirm supply stability under the combined load.']
    ].map(([a,b])=>'<details><summary>'+a+'</summary><p>'+b+'</p></details>').join('')+button('demoStop','Inspect simulated sign stop','mini full')+'</section></div>'
-  on('tune',()=>{page=1;screen()});on('demoStop',()=>{go('replay');$('#incident').click()})
+  on('tune',()=>{page=1;screen()});on('demoStop',()=>{if(recording){window.open('index.html#sample-stop','_blank','noopener');return}go('replay');$('#incident').click()})
  }
  function saved(){return JSON.parse(localStorage.getItem(storageKey)||'[]')}
  function saveProfile(){
