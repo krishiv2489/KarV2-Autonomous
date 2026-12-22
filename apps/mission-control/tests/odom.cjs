@@ -1,0 +1,7 @@
+const inspect=require('../dist/odom.js'),assert=require('node:assert/strict')
+const data=JSON.parse(require('node:fs').readFileSync(0,'utf8'))
+assert.equal(inspect(data).distance,.1)
+assert.equal(data.rows[1][0],1)
+assert.throws(()=>inspect({...data,schema:'karv2.lab.v1'}))
+assert.throws(()=>inspect({...data,rows:data.rows.reverse()}))
+console.log('Recorder to viewer OK')
