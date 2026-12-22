@@ -10,6 +10,7 @@ import rclpy
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+from geometry_msgs.msg import Twist
 from sensor_msgs.msg import LaserScan
 from std_srvs.srv import Trigger
 
@@ -79,6 +80,10 @@ class KarV2RosClient:
         self._sup_arm_cli = self.node.create_client(SupervisorArm, "/karv2/supervisor/arm")
         self._sup_stop_cli = self.node.create_client(Trigger, "/karv2/supervisor/stop")
         self._mission_cli = self.node.create_client(MissionCommand, "/karv2/mission/command")
+        # Manual driving stays behind karv2_base_node.  This publisher never
+        # writes the MCU topic directly; the supervisor owns the session,
+        # velocity limits, freshness gate, and WheelCommand publication.
+        self._manual_cmd_pub = self.node.create_publisher(Twist, "/karv2/cmd_vel_manual", 10)
 
         self._exec = SingleThreadedExecutor()
         self._exec.add_node(self.node)
@@ -291,6 +296,33 @@ class KarV2RosClient:
             ),
             timeout_s=3.0,
         )
+
+    def supervisor_disarm(self) -> SupervisorArm.Response | None:
+        """Release a manual session without clearing or bypassing MCU safety latches."""
+
+        return self._call(
+            self._sup_arm_cli,
+            SupervisorArm.Request(
+                action=SupervisorArm.Request.ACTION_DISARM,
+                owner_id=0,
+                max_duty_pct=0,
+                max_rpm=0.0,
+            ),
+            timeout_s=1.5,
+        )
+
+    def publish_manual_twist(self, *, linear_x_mps: float, angular_z_rad_s: float) -> None:
+        """Publish one bounded manual command to the existing base supervisor input."""
+
+        msg = Twist()
+        msg.linear.x = float(linear_x_mps)
+        msg.angular.z = float(angular_z_rad_s)
+        self._manual_cmd_pub.publish(msg)
+
+    def supervisor_stop(self) -> Trigger.Response | None:
+        """Request the authoritative supervisor STOP latch."""
+
+        return self._call(self._sup_stop_cli, Trigger.Request(), timeout_s=1.0)
 
     def mission_command(self, *, command: int, confirm_approved: bool = False) -> MissionCommand.Response | None:
         return self._call(

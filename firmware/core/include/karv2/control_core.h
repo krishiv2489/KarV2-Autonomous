@@ -99,6 +99,13 @@ enum {
     KV2_FAULT_CONFIG_INVALID = (1u << 10),
 };
 
+typedef enum {
+    KV2_STALL_PHASE_IDLE = 0,
+    KV2_STALL_PHASE_STARTUP = 1,
+    KV2_STALL_PHASE_TRACKING = 2,
+    KV2_STALL_PHASE_LOST_MOTION = 3,
+} Kv2StallPhase;
+
 typedef struct {
     bool active;
     uint8_t wheel_mask;
@@ -115,6 +122,9 @@ typedef struct {
     int64_t encoder_count[KV2_WHEEL_COUNT];
     bool encoder_valid[KV2_WHEEL_COUNT];
     uint8_t physical_inhibit;
+    /* Compile-time hardware configuration, not a claim that the input is
+     * currently released.  UNKNOWN remains truthful when this is false. */
+    bool physical_inhibit_configured;
 } Kv2ControlSensorInput;
 
 typedef struct {
@@ -142,8 +152,21 @@ typedef struct {
     bool reversing_deadtime[KV2_WHEEL_COUNT];
 
     bool stall_monitoring[KV2_WHEEL_COUNT];
+    bool stall_startup[KV2_WHEEL_COUNT];
     uint64_t stall_anchor_ms[KV2_WHEEL_COUNT];
     int64_t stall_anchor_count[KV2_WHEEL_COUNT];
+    /* Test-visible bounded stall diagnostics.  These are retained after a
+     * stall fault so the fault snapshot is not erased by motor zeroing. */
+    uint8_t stall_phase[KV2_WHEEL_COUNT];
+    uint64_t stall_last_progress_ms[KV2_WHEEL_COUNT];
+    int64_t stall_last_progress_count[KV2_WHEEL_COUNT];
+    uint32_t stall_no_progress_ms[KV2_WHEEL_COUNT];
+    bool rpm_tracking_error[KV2_WHEEL_COUNT];
+    uint64_t rpm_error_since_ms[KV2_WHEEL_COUNT];
+    uint32_t rpm_tracking_error_ms[KV2_WHEEL_COUNT];
+    bool stall_fault_snapshot_valid[KV2_WHEEL_COUNT];
+    int16_t stall_fault_applied_duty_pct[KV2_WHEEL_COUNT];
+    Kv2RpmOutput stall_fault_rpm_outputs[KV2_WHEEL_COUNT];
 
     Kv2WheelRpmTracker rpm_trackers[KV2_WHEEL_COUNT];
     Kv2RpmOutput rpm_outputs[KV2_WHEEL_COUNT];

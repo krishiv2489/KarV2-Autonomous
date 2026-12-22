@@ -20,11 +20,36 @@ Verify all wiring physically against this contract before energizing motor power
 | RR (3) | 18 | 19 | 39 | Input-only GPIO39; `RR_REVERSE=1` historical |
 
 - **Common Enable Bus (`R_EN`/`L_EN`)**: `GPIO23` through maintained hardware inhibit switch.
-- **Optional Inhibit Feedback**: `GPIO4` (`CONFIG_KARV2_INHIBIT_GPIO_ENABLED=n` by default). While unconfigured, `physical_inhibit` reports `INHIBIT_UNKNOWN` and is NEVER inferred from `GPIO23`.
+- **Independent Inhibit Feedback**: `GPIO4` (`CONFIG_KARV2_INHIBIT_GPIO_ENABLED=n` until the circuit is verified). It is a separate logic proof of the switch position; `physical_inhibit` is NEVER inferred from `GPIO23`.
 - **IMU (`I2C_NUM_0`)**: `GPIO21` SDA, `GPIO22` SCL, 100 kHz. Address `0x68` (`0x69` fallback). Supports `WHO_AM_I = 0x70` (MPU6500-compatible, previously confirmed) and `0x68` (MPU6050).
 - **Reserved / Do Not Reuse**: `GPIO13` (former servo), `GPIO32`, `GPIO33` (reserved ADC), `GPIO1`/`GPIO3` (`UART0` micro-ROS USB serial).
 
-## 3. Sensors & Measured Geometry
+## 3. Independent physical-inhibit feedback circuit
+
+The existing series switch in the `GPIO23`/driver-enable path cannot provide
+feedback while `GPIO23` is LOW: the MCU is driving the same enable net and a
+low command masks the switch position. Do not connect `GPIO4` to that net.
+
+Use a second, electrically independent pole on the inhibit switch (DPST/DPDT)
+or a separately rated auxiliary contact:
+
+1. Keep the existing switch pole in series with the motor-driver enable bus.
+2. Connect the auxiliary contact so it connects `GPIO4` to the ESP32 **3.3 V**
+   rail only in the physical RUN/enable position. In the physical
+   INHIBIT/OFF position the contact is open.
+3. Fit an external 10 kOhm pulldown from `GPIO4` to ESP32 ground. The firmware
+   also enables the ESP32 internal pulldown when feedback is enabled.
+4. Use the ESP32 logic ground as the reference. GPIO4 must see only 0–3.3 V;
+   it must not see the traction-battery voltage, driver-enable voltage, or a
+   5 V logic rail.
+
+This preserves the default `KARV2_INHIBIT_ACTIVE_LOW=y` meaning: LOW is
+`ASSERTED_STOP`, HIGH is `RELEASED_RUN`. A broken/open feedback wire therefore
+fails low to STOP. Leave `CONFIG_KARV2_INHIBIT_GPIO_ENABLED=n` until the
+operator has verified the auxiliary contact, resistor, common ground, and
+logic voltage with motor/traction power disconnected.
+
+## 4. Sensors & Measured Geometry
 
 - **Encoders**: Four single-channel LM393 optical encoders (rising edge PCNT, `1000 ns` glitch filter). Single-channel encoders cannot detect true direction during coasting, external spin, or reversal; firmware reports `dir_estimate = UNKNOWN` and withholds `measured_rpm` (`NaN`) whenever direction is ambiguous.
 - **Geometry (`config/robot_profile.yaml`)**:

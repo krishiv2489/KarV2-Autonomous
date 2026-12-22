@@ -22,6 +22,12 @@ static const gpio_num_t k_lpwm_pins[KV2_WHEEL_COUNT] = {
     (gpio_num_t)KV2_LPWM_RR_GPIO,
 };
 
+#ifdef CONFIG_KARV2_INHIBIT_GPIO_ENABLED
+/* Set only after GPIO4 has been configured successfully.  A failed or
+ * incomplete feedback-input setup must never be interpreted as RELEASED_RUN. */
+static bool s_inhibit_feedback_ready = false;
+#endif
+
 static bool safe_output_pin(gpio_num_t pin)
 {
     return gpio_set_level(pin, 0) == ESP_OK &&
@@ -40,6 +46,9 @@ void kv2_motor_hw_safe_boot(void)
 
 esp_err_t kv2_motor_hw_init(void)
 {
+#ifdef CONFIG_KARV2_INHIBIT_GPIO_ENABLED
+    s_inhibit_feedback_ready = false;
+#endif
     if (!safe_output_pin((gpio_num_t)KV2_ENABLE_GPIO)) {
         return ESP_FAIL;
     }
@@ -53,14 +62,22 @@ esp_err_t kv2_motor_hw_init(void)
     const gpio_config_t inhibit_cfg = {
         .pin_bit_mask = (1ULL << KV2_INHIBIT_FEEDBACK_GPIO),
         .mode = GPIO_MODE_INPUT,
+#ifdef CONFIG_KARV2_INHIBIT_ACTIVE_LOW
+        /* Released/run actively drives HIGH; open/lost feedback is biased LOW. */
         .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_ENABLE,
+#else
+        /* Opposite polarity keeps an open/lost feedback input asserted. */
+        .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
+#endif
         .intr_type = GPIO_INTR_DISABLE,
     };
     esp_err_t inh_err = gpio_config(&inhibit_cfg);
     if (inh_err != ESP_OK) {
         return inh_err;
     }
+    s_inhibit_feedback_ready = true;
 #endif
 
     const ledc_timer_config_t timer = {
@@ -171,7 +188,13 @@ bool kv2_motor_hw_apply(const int16_t applied_duty_pct[KV2_WHEEL_COUNT],
 uint8_t kv2_motor_hw_read_inhibit(void)
 {
 #ifdef CONFIG_KARV2_INHIBIT_GPIO_ENABLED
+    if (!s_inhibit_feedback_ready) {
+        return 0u; /* KV2_INHIBIT_UNKNOWN; never infer release after init failure. */
+    }
     const int lvl = gpio_get_level((gpio_num_t)KV2_INHIBIT_FEEDBACK_GPIO);
+    if (lvl != 0 && lvl != 1) {
+        return 0u; /* KV2_INHIBIT_UNKNOWN; invalid GPIO read is fail-closed. */
+    }
 #ifdef CONFIG_KARV2_INHIBIT_ACTIVE_LOW
     return (lvl == 0) ? 1u : 2u; /* 1=ASSERTED_STOP, 2=RELEASED_RUN */
 #else

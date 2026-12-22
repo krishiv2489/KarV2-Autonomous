@@ -3,7 +3,7 @@
 ## 1. Hardware Safety Boundaries
 
 - **Physical Motor-Power Cutoff Mandatory**: Software STOP (`McuStop`, `SupervisorArm`, `collision_monitor`, or `karv2 stop`) is **NOT** a safety-rated E-stop. Before any powered wheel test (Gate G3) or ground operation (Gates G5–G8), verify a real physical motor-power disconnect/switch + downstream pulldown.
-- **No-Restart Interlock**: Opening and reclosing a hardware inhibit switch in the `GPIO23` enable bus must NEVER cause automatic motion restart. Firmware latches `KV2_STATE_FAULT` (`KV2_FAULT_INHIBIT_TRIP`) if inhibit feedback is configured; on watchdog, agent disconnect, or reset, firmware reverts to `DISARMED` / `STOP_LATCHED` requiring explicit operator clear and re-arm.
+- **No-Restart Interlock**: Opening and reclosing a hardware inhibit switch in the `GPIO23` enable bus must NEVER cause automatic motion restart. Configured feedback latches `KV2_STATE_FAULT` (`KV2_FAULT_INHIBIT_TRIP`) for asserted, unknown, or invalid feedback; normal manual/autonomous authority also fails closed on `UNKNOWN`. The explicitly supervised finite wheel-test service may proceed with `UNKNOWN` only while GPIO4 feedback is deliberately unconfigured; this does not verify or report physical inhibit release and never replaces the independent physical motor-power cutoff. Any actual configured inhibit trip zeroes outputs and revokes the session. Releasing the switch does not clear that latch. On watchdog, agent disconnect, or reset, firmware reverts to `DISARMED` / `STOP_LATCHED` requiring explicit operator clear and re-arm.
 
 ## 2. Firmware Hard Invariants (`firmware/core/include/karv2/hw_pins.h`)
 
@@ -11,7 +11,7 @@
 - **Mutual Exclusion on H-Bridge**: For every wheel, `RPWM` and `LPWM` are never active simultaneously. `GPIO23` enable is lowered before updating LEDC duty registers.
 - **Reversal Deadtime**: Hard minimum `>= 80 ms` (`KV2_HARD_MIN_REVERSAL_MS`) at zero duty before energizing the opposite bridge polarity.
 - **Command Watchdog**: Hard maximum `<= 350 ms` (`KV2_HARD_MAX_WATCHDOG_MS`, default `300 ms`). Stale, replayed (`seq <= last_seq`), wrong-session, wrong-owner, non-finite, or out-of-range commands are rejected; lease expiry immediately zeroes motors and latches `KV2_FAULT_WATCHDOG`.
-- **Stall / No-Pulse Protection**: If closed-loop RPM drive applies `>= 15%` duty for `>= stall_timeout_ms` (`600 ms` default) with `< stall_min_delta_counts` pulses, firmware latches `KV2_FAULT_STALL_xx`, zeroes all wheels, and refuses automatic retries.
+- **Stall / No-Pulse Protection**: Closed-loop RPM drive starts the no-pulse clock at each wheel's measured breakaway floor (22% FL/FR/RL, 27% RR; never above the active duty cap). The configured `stall_timeout_ms` (`600 ms` default) remains the normal rule; at sparse low RPM the firmware extends only that wheel's bounded observation window to cover the configured pulse count at the requested RPM plus a 100 ms startup/phase margin, capped at 5 s. A wheel with no qualifying encoder progress still latches `KV2_FAULT_STALL_xx`, zeroes all wheels, and refuses automatic retries.
 - **Agent Loss Protection**: On micro-ROS Agent disconnect (`rmw_uros_ping_agent` failure or repeated publish errors), MCU immediately drops active authority and transitions to `STOP_LATCHED`.
 
 ## 3. Host Supervisor & Nav2 Chain (`karv2_base` + `karv2_bringup`)

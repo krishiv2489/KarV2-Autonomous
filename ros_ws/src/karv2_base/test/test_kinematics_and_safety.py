@@ -225,3 +225,16 @@ def test_imu_clock_and_supervisor_gate() -> None:
     assert not g_inhibit.allowed
     assert g_inhibit.gate_reason == GATE_REASON_PHYSICAL_INHIBIT_UNKNOWN
     assert g_inhibit.must_stop
+
+    # The same independent cutoff is required for live supervised manual
+    # authority.  UNKNOWN must not be converted into a released state merely
+    # because the command came from a browser or a joystick instead of Nav2.
+    g_manual_unknown = evaluate_supervisor_gate(
+        armed=True, autonomy_mode=False, mcu_connected=True, mcu_ready=True, mcu_fault_flags=0,
+        mcu_stop_latched=False, calibration_valid=False, odom_fresh=False, imu_fresh=False,
+        scan_fresh=False, tf_ready=False, tilt_ok=True, slip_ok=True, cmd_fresh=True,
+        require_scan=True, require_tf=True,
+    )
+    assert not g_manual_unknown.allowed
+    assert g_manual_unknown.gate_reason == GATE_REASON_PHYSICAL_INHIBIT_UNKNOWN
+    assert g_manual_unknown.must_stop

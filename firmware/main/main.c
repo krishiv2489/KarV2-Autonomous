@@ -111,6 +111,11 @@ static void motor_task(void *arg)
         Kv2ControlSensorInput cin = {
             .stamp_us = sens.stamp_us > 0u ? sens.stamp_us : (t_ms * 1000ULL),
             .physical_inhibit = inhibit,
+#ifdef CONFIG_KARV2_INHIBIT_GPIO_ENABLED
+            .physical_inhibit_configured = true,
+#else
+            .physical_inhibit_configured = false,
+#endif
         };
         for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
             cin.encoder_count[i] = sens.encoder_count[i];

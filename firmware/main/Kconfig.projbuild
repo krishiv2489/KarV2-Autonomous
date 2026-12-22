@@ -32,8 +32,12 @@ config KARV2_INHIBIT_GPIO_ENABLED
     bool "Enable verified physical inhibit feedback on GPIO4"
     default n
     help
-        Leave disabled unless hardware inhibit sensing circuit with verified pull-up/down is wired to GPIO4.
-        When disabled, physical_inhibit always reports UNKNOWN.
+        Leave disabled until an independent auxiliary switch contact and its
+        verified bias resistor are physically wired to GPIO4. GPIO4 must never
+        connect directly to GPIO23, a motor-driver enable line, or battery/
+        driver voltage. With the default active-low polarity, released/run
+        must actively drive GPIO4 HIGH; an open contact is biased LOW and
+        asserts STOP. When disabled, physical_inhibit reports UNKNOWN.
 
 config KARV2_INHIBIT_ACTIVE_LOW
     bool "Physical inhibit asserted when GPIO4 is LOW"

@@ -28,6 +28,9 @@ typedef struct {
     int64_t last_count;
     uint64_t last_sample_us;
     uint64_t last_pulse_us;
+    /* Number of timestamped encoder-bearing samples observed since the last
+     * clean anchor.  The initial sample is a baseline, not a pulse event. */
+    uint8_t pulse_event_count;
     Kv2PulseEvent events[KV2_RPM_EVENT_CAP];
     uint8_t event_head;
     uint8_t event_len;
@@ -41,6 +44,16 @@ typedef struct {
 } Kv2RpmOutput;
 
 void kv2_rpm_tracker_reset(Kv2WheelRpmTracker *tracker);
+Kv2RpmOutput kv2_rpm_tracker_update_with_timeout(
+    Kv2WheelRpmTracker *tracker,
+    int64_t count,
+    uint64_t stamp_us,
+    bool encoder_valid,
+    float ppr,
+    int16_t applied_duty_pct,
+    bool reversing_deadtime,
+    uint64_t zero_timeout_us
+);
 Kv2RpmOutput kv2_rpm_tracker_update(
     Kv2WheelRpmTracker *tracker,
     int64_t count,

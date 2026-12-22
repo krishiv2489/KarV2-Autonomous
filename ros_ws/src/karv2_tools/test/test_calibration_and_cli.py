@@ -9,7 +9,7 @@ import pytest
 from rclpy.serialization import serialize_message
 
 from karv2_interfaces.msg import ImuRaw, McuStatus, WheelCommand, WheelState
-from karv2_interfaces.srv import McuConfig
+from karv2_interfaces.srv import McuConfig, McuWheelTest
 from karv2_tools.calibration_math import (
     analyze_step_response,
     compute_braking_distance_m,
@@ -143,6 +143,13 @@ def test_cli_parser_clear_invert_and_pid_options() -> None:
     assert ns_diag.command == "diagnostics"
     assert ns_diag.duration_s == 2.0 and ns_diag.require_scan is True and ns_diag.json is True
 
+    ns_test = parser.parse_args(["motor-test", "--wheel", "ALL", "--duty", "100"])
+    assert ns_test.wheel == "ALL" and ns_test.duty == 100
+    ns_reverse_test = parser.parse_args(["motor-test", "--wheel", "RR", "--duty", "-90"])
+    assert ns_reverse_test.duty == -90
+    with pytest.raises(SystemExit):
+        parser.parse_args(["motor-test", "--duty", "101"])
+
 
 def test_mcu_config_sync_requires_matching_readback() -> None:
     from karv2_base.config_loader import load_and_validate_robot_profile
@@ -207,3 +214,164 @@ def test_cli_status_and_mission_json_serialize_numpy_ros_arrays(monkeypatch, cap
     mdata = json.loads(capsys.readouterr().out)
     assert mdata["step"] == "2/8"
     assert mdata["pose"] == [1.5, 2.0, 0.0]
+
+
+def test_motor_test_consecutive_runs_use_fresh_baselines_and_report_deltas(monkeypatch, capsys) -> None:
+    """A cached pre-test WheelState must never become the encoder baseline."""
+    import json
+
+    from karv2_tools import cli as cli_mod
+    from karv2_tools import ros_client
+
+    class FakeMotorTestClient:
+        next_counts = [100, 200, 300, 400]
+        instances: list["FakeMotorTestClient"] = []
+
+        def __init__(self) -> None:
+            self.base_counts = list(type(self).next_counts)
+            self.final_counts = [value + delta for value, delta in zip(self.base_counts, (10, 11, 12, 13))]
+            self.stale_counts = [0, 0, 0, 0] if not type(self).instances else list(self.base_counts)
+            self.snapshot_calls = 0
+            self.service_calls = 0
+            type(self).instances.append(self)
+
+        @staticmethod
+        def _wheel(seq: int, stamp: int, counts: list[int]) -> WheelState:
+            msg = WheelState()
+            msg.boot_id = 7
+            msg.sample_seq = seq
+            msg.mcu_stamp_us = stamp
+            msg.state = WheelState.STATE_DISARMED
+            msg.fault_flags = 0
+            msg.encoder_valid = [1, 1, 1, 1]
+            msg.encoder_count = list(counts)
+            return msg
+
+        @staticmethod
+        def _status(stamp: int, *, active: bool, result: int, state: int) -> McuStatus:
+            msg = McuStatus()
+            msg.boot_id = 7
+            msg.mcu_stamp_us = stamp
+            msg.state = state
+            msg.fault_flags = 0
+            msg.wheel_test_active = active
+            msg.wheel_test_last_result = result
+            return msg
+
+        def snapshot(self):
+            self.snapshot_calls += 1
+            if self.snapshot_calls == 1:
+                ws = self._wheel(10, 1000, self.stale_counts)
+                status = self._status(1000, active=False, result=McuStatus.TEST_RESULT_NONE, state=WheelState.STATE_DISARMED)
+            elif self.snapshot_calls == 2:
+                ws = self._wheel(11, 1100, self.base_counts)
+                status = self._status(1100, active=False, result=McuStatus.TEST_RESULT_NONE, state=WheelState.STATE_DISARMED)
+            elif self.snapshot_calls == 3:
+                ws = self._wheel(11, 1100, self.base_counts)
+                status = self._status(2000, active=True, result=McuStatus.TEST_RESULT_RUNNING, state=WheelState.STATE_WHEEL_TEST)
+            elif self.snapshot_calls == 4:
+                ws = self._wheel(11, 1100, self.base_counts)
+                status = self._status(3000, active=False, result=McuStatus.TEST_RESULT_COMPLETED, state=WheelState.STATE_DISARMED)
+            else:
+                ws = self._wheel(12, 3100, self.final_counts)
+                status = self._status(3100, active=False, result=McuStatus.TEST_RESULT_COMPLETED, state=WheelState.STATE_DISARMED)
+                type(self).next_counts = list(self.final_counts)
+            return {
+                "wheel_state": ws,
+                "wheel_age_s": 0.01,
+                "mcu_status": status,
+                "mcu_age_s": 0.01,
+            }
+
+        def wheel_test(self, **_kwargs):
+            self.service_calls += 1
+            response = McuWheelTest.Response()
+            response.accepted = True
+            response.reject_reason = 0
+            response.state = WheelState.STATE_WHEEL_TEST
+            response.request_id = self.service_calls
+            return response
+
+        def close(self, **_kwargs) -> None:
+            pass
+
+    monkeypatch.setattr(ros_client, "KarV2RosClient", FakeMotorTestClient)
+    monkeypatch.setattr(cli_mod.time, "sleep", lambda _seconds: None)
+    FakeMotorTestClient.next_counts = [100, 200, 300, 400]
+    FakeMotorTestClient.instances.clear()
+
+    parser = cli_mod.build_parser()
+    ns = parser.parse_args(["motor-test", "--wheel", "RR", "--duty", "20", "--duration-ms", "500", "--confirm"])
+    assert cli_mod._cmd_motor_test(ns) == 0
+    first = json.loads(capsys.readouterr().out)
+
+    ns = parser.parse_args(["motor-test", "--wheel", "RR", "--duty", "20", "--duration-ms", "500", "--confirm"])
+    assert cli_mod._cmd_motor_test(ns) == 0
+    second = json.loads(capsys.readouterr().out)
+
+    assert first["completion_result"] == "COMPLETED"
+    assert second["completion_result"] == "COMPLETED"
+    assert first["service_accepted"] is True and second["service_accepted"] is True
+    assert first["initial_counts"] == [100, 200, 300, 400]
+    assert first["final_counts"] == [110, 211, 312, 413]
+    assert first["actual_deltas"] == [10, 11, 12, 13]
+    assert second["initial_counts"] == [110, 211, 312, 413]
+    assert second["final_counts"] == [120, 222, 324, 426]
+    assert second["actual_deltas"] == [10, 11, 12, 13]
+    assert all(client.service_calls == 1 for client in FakeMotorTestClient.instances)
+
+
+def test_motor_test_missing_baseline_does_not_call_service_or_use_zero_counts(monkeypatch, capsys) -> None:
+    import json
+
+    from karv2_tools import cli as cli_mod
+    from karv2_tools import ros_client
+
+    clock = [0.0]
+
+    class NoBaselineClient:
+        instance = None
+
+        def __init__(self) -> None:
+            self.service_calls = 0
+            type(self).instance = self
+
+        def snapshot(self):
+            status = McuStatus()
+            status.boot_id = 9
+            status.mcu_stamp_us = 1000
+            status.state = WheelState.STATE_DISARMED
+            status.fault_flags = 0
+            status.wheel_test_active = False
+            return {
+                "wheel_state": None,
+                "wheel_age_s": None,
+                "mcu_status": status,
+                "mcu_age_s": 0.01,
+            }
+
+        def wheel_test(self, **_kwargs):
+            self.service_calls += 1
+            return McuWheelTest.Response()
+
+        def close(self, **_kwargs) -> None:
+            pass
+
+    monkeypatch.setattr(ros_client, "KarV2RosClient", NoBaselineClient)
+    monkeypatch.setattr(cli_mod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(cli_mod.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    ns = cli_mod.build_parser().parse_args(["motor-test", "--wheel", "RR", "--duty", "20", "--duration-ms", "500", "--confirm"])
+    assert cli_mod._cmd_motor_test(ns) == 1
+    report = json.loads(capsys.readouterr().out)
+
+    assert report["completion_result"] == "BASELINE_UNAVAILABLE"
+    assert report["initial_counts"] is None
+    assert NoBaselineClient.instance.service_calls == 0
+
+
+def test_motor_test_encoder_delta_handles_one_signed_int64_wrap() -> None:
+    from karv2_tools.cli import _encoder_counter_delta
+
+    assert _encoder_counter_delta((1 << 63) - 2, -(1 << 63) + 3) == 5
+    assert _encoder_counter_delta(-(1 << 63) + 2, (1 << 63) - 3) == -5

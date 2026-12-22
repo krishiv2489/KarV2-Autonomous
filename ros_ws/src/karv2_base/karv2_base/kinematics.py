@@ -495,15 +495,16 @@ def evaluate_supervisor_gate(
         return GateEvaluation(False, GATE_REASON_MCU_NOT_READY, must_stop=True)
     if not armed:
         return GateEvaluation(False, GATE_REASON_DISARMED, must_stop=False)
+    # The independent inhibit/cutoff feedback is required for every live
+    # motion authority, including supervised manual driving.  Simulation
+    # callers explicitly substitute RELEASED_RUN at the call site because
+    # there is no physical actuator in simulation.  UNKNOWN is never
+    # converted into a released state here.
+    if physical_inhibit != INHIBIT_RELEASED_RUN:
+        return GateEvaluation(False, GATE_REASON_PHYSICAL_INHIBIT_UNKNOWN, must_stop=True)
     if not tilt_ok:
         return GateEvaluation(False, GATE_REASON_TILT_EXCEEDED, must_stop=True)
     if autonomy_mode:
-        # A commanded MCU enable pin is not evidence that the independent
-        # inhibit/cutoff path is released. UNKNOWN is deliberately unsafe for
-        # autonomous motion; simulation is the only caller that may bypass
-        # this physical gate because it has no actuator.
-        if physical_inhibit != INHIBIT_RELEASED_RUN:
-            return GateEvaluation(False, GATE_REASON_PHYSICAL_INHIBIT_UNKNOWN, must_stop=True)
         if not calibration_valid:
             return GateEvaluation(False, GATE_REASON_CALIBRATION_INCOMPLETE, must_stop=True)
         if not odom_fresh:

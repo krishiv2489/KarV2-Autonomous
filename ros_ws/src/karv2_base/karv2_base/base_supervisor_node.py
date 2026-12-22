@@ -549,12 +549,15 @@ class KarV2BaseSupervisorNode(Node):
                 res.mcu_state = status.state
                 res.session_id = 0
                 return res
-            # Live autonomy requires an independently observed released
-            # inhibit/cutoff path. The MCU's GPIO23 command alone is not proof
-            # of physical readiness. Simulation has no actuator and is the
-            # only intentional bypass.
+            # Every live motion authority requires an independently observed
+            # released inhibit/cutoff path. The MCU's GPIO23 command alone is
+            # not proof of physical readiness. Simulation has no actuator and
+            # is the only intentional bypass. In particular, do not let a
+            # normal manual arm reach the MCU when GPIO4 is UNKNOWN: the MCU
+            # must remain fail-closed, and the operator needs an explicit
+            # blocker instead of a later FAULT_INHIBIT_TRIP.
             physical_inhibit = int(getattr(status, "physical_inhibit", 0))
-            if autonomy and not self._sim_mode and physical_inhibit != 2:
+            if not self._sim_mode and physical_inhibit != 2:
                 res.accepted = False
                 res.gate_reason = GATE_REASON_PHYSICAL_INHIBIT_UNKNOWN
                 res.mcu_state = status.state

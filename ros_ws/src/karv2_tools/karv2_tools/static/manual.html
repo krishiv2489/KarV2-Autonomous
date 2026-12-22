@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#101820">
+  <title>KarV2 Supervised Manual Drive</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #101820;
+      --panel: #182631;
+      --panel-2: #203442;
+      --text: #f3f6f8;
+      --muted: #b7c4cc;
+      --good: #3ddc97;
+      --warn: #ffd166;
+      --bad: #ff5d73;
+      --blue: #55a7ff;
+      --button: #2a4556;
+      --bench: #ef9f3d;
+      --bench-bg: #342819;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(circle at top, #1e3442 0, var(--bg) 46%);
+      color: var(--text);
+      font: 16px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      padding: max(12px, env(safe-area-inset-top)) 12px max(18px, env(safe-area-inset-bottom));
+    }
+    main { width: min(760px, 100%); margin: 0 auto; }
+    h1 { font-size: clamp(1.35rem, 4vw, 2rem); margin: 6px 0 2px; }
+    h2 { font-size: 1rem; margin: 0 0 10px; }
+    .subtitle { color: var(--muted); margin: 0 0 16px; }
+    .panel { background: rgba(24,38,49,.94); border: 1px solid #2d4a5b; border-radius: 16px; padding: 14px; margin: 12px 0; box-shadow: 0 8px 28px rgba(0,0,0,.18); }
+    .safety { border-color: var(--warn); color: #fff3c4; }
+    .blocker { border-color: var(--bad); color: #ffdce2; display: none; }
+    .blocker.visible { display: block; }
+    .status-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 9px; }
+    .status-cell { background: rgba(32,52,66,.8); border-radius: 10px; padding: 10px; min-height: 64px; }
+    .label { color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; }
+    .value { font-weight: 700; margin-top: 3px; overflow-wrap: anywhere; }
+    .good { color: var(--good); }
+    .warn { color: var(--warn); }
+    .bad { color: var(--bad); }
+    .controls { display: grid; gap: 10px; }
+    button { border: 0; border-radius: 14px; color: var(--text); background: var(--button); min-height: 56px; font: inherit; font-weight: 750; padding: 12px 16px; touch-action: none; user-select: none; -webkit-user-select: none; }
+    button:active, button.pressed { transform: translateY(1px); filter: brightness(1.25); }
+    button:disabled { opacity: .45; filter: grayscale(.6); }
+    .arm-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .arm { background: #1d765a; }
+    .clear { background: #806225; }
+    .stop { background: #b72743; min-height: 82px; font-size: 1.5rem; letter-spacing: .04em; }
+    .bench-panel { border-color: var(--bench); background: linear-gradient(145deg, rgba(52,40,25,.98), rgba(24,38,49,.96)); }
+    .bench-title { color: #ffd27a; }
+    .bench-ack { display: grid; gap: 9px; margin: 10px 0; }
+    .bench-ack label { display: flex; gap: 9px; align-items: flex-start; color: #fff0cc; }
+    .bench-ack input { width: 1.2rem; height: 1.2rem; accent-color: var(--bench); flex: 0 0 auto; }
+    .bench-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; }
+    .bench-grid label { display: grid; gap: 5px; color: var(--muted); font-size: .84rem; }
+    select, input[type=number] { width: 100%; min-height: 48px; border: 1px solid #496476; border-radius: 10px; background: #12212a; color: var(--text); padding: 8px 10px; font: inherit; }
+    .bench-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+    .bench-authorize { background: #9a6826; }
+    .bench-start { background: #9a5426; }
+    .bench-cancel { background: #70404a; }
+    .bench-status { margin-top: 10px; padding: 10px; background: rgba(18,33,42,.82); border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .drive-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 10px; max-width: 560px; margin: 0 auto; }
+    .drive-grid .forward { grid-column: 2; }
+    .drive-grid .left { grid-column: 1; grid-row: 2; }
+    .drive-grid .stop-small { grid-column: 2; grid-row: 2; background: #973044; }
+    .drive-grid .right { grid-column: 3; grid-row: 2; }
+    .drive-grid .reverse { grid-column: 2; grid-row: 3; }
+    .drive { min-height: 78px; font-size: 1.12rem; background: #315b73; }
+    .speed-line { display: flex; align-items: center; gap: 12px; }
+    input[type=range] { width: 100%; accent-color: var(--blue); }
+    #speed-value { min-width: 4.5rem; text-align: right; font-weight: 750; }
+    .hint { color: var(--muted); font-size: .9rem; margin: 10px 0 0; }
+    #event-log { min-height: 1.4em; color: var(--muted); overflow-wrap: anywhere; }
+    @media (min-width: 600px) {
+      .status-grid { grid-template-columns: repeat(4, minmax(0,1fr)); }
+      .controls { grid-template-columns: 1fr 1fr; align-items: start; }
+      .controls .speed-panel, .controls .drive-panel, .controls .stop-panel { grid-column: 1 / -1; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>KarV2 supervised manual drive</h1>
+  <p class="subtitle">Pi-hosted controller · hold a direction to run · release to zero output</p>
+
+  <section class="panel safety">
+    <strong>Safety boundary</strong><br>
+    Keep traction power disconnected for validation. Manual controls use the normal supervised ground-driving path; the separate orange section is a lifted-wheel finite-test demonstration only and cannot authorize ground driving.
+  </section>
+
+  <section id="blocker" class="panel blocker"></section>
+
+  <section class="panel">
+    <h2>Live status</h2>
+    <div class="status-grid">
+      <div class="status-cell"><div class="label">MCU</div><div id="mcu-status" class="value">Waiting…</div></div>
+      <div class="status-cell"><div class="label">Supervisor</div><div id="supervisor-status" class="value">Waiting…</div></div>
+      <div class="status-cell"><div class="label">Physical inhibit</div><div id="inhibit-status" class="value">UNKNOWN</div></div>
+      <div class="status-cell"><div class="label">Fault flags</div><div id="fault-status" class="value">—</div></div>
+    </div>
+  </section>
+
+  <section class="panel controls">
+    <div class="speed-panel">
+      <h2>Drive speed</h2>
+      <div class="speed-line">
+        <input id="speed" type="range" min="0" max="100" value="25" step="1" aria-label="Drive speed percentage">
+        <span id="speed-value">25%</span>
+      </div>
+      <p class="hint">Percentage of the configured manual velocity limit; the profile duty limit remains enforced by the supervisor/MCU.</p>
+    </div>
+    <div class="arm-row">
+      <button id="arm" class="arm" type="button">ENABLE MANUAL</button>
+      <button id="clear" class="clear" type="button">CLEAR STOP LATCH</button>
+    </div>
+    <div class="drive-panel">
+      <div class="drive-grid" aria-label="Hold-to-run drive controls">
+        <button class="drive forward" data-direction="forward" type="button">▲<br>FORWARD</button>
+        <button class="drive left" data-direction="left" type="button">◀<br>LEFT</button>
+        <button class="drive stop-small" id="stop-small" type="button">STOP</button>
+        <button class="drive right" data-direction="right" type="button">▶<br>RIGHT</button>
+        <button class="drive reverse" data-direction="reverse" type="button">▼<br>REVERSE</button>
+      </div>
+    </div>
+    <div class="stop-panel"><button id="stop" class="stop" type="button">STOP / LATCH</button></div>
+  </section>
+
+  <section class="panel bench-panel">
+    <h2 class="bench-title">BENCH DEMONSTRATION — NOT GROUND DRIVING</h2>
+    <p class="hint">Uses the existing finite motor-test service. Use only with the chassis securely lifted and an independently verified motor-power cutoff. This section never treats GPIO4 UNKNOWN as released and never authorizes ground driving.</p>
+    <div class="bench-ack">
+      <label><input id="bench-lifted" type="checkbox"> I confirm the chassis is securely lifted and all wheels are clear of the ground.</label>
+      <label><input id="bench-cutoff" type="checkbox"> I confirm the independent motor-power cutoff has been physically verified.</label>
+    </div>
+    <button id="bench-authorize" class="bench-authorize" type="button">AUTHORIZE ONE FINITE BENCH TEST</button>
+    <div class="bench-grid" style="margin-top:10px">
+      <label>Wheel
+        <select id="bench-wheel">
+          <option>FL</option><option>FR</option><option>RL</option><option>RR</option><option>ALL</option>
+        </select>
+      </label>
+      <label>Mode
+        <select id="bench-mode"><option value="DUTY">Duty (%)</option><option value="RPM">RPM</option></select>
+      </label>
+      <label><span id="bench-value-label">Duty value (-100…100)</span>
+        <input id="bench-value" type="number" min="-100" max="100" step="1" value="20">
+      </label>
+      <label>Fixed duration
+        <select id="bench-duration"><option value="250">250 ms</option><option value="500" selected>500 ms</option><option value="1000">1000 ms</option><option value="2000">2000 ms</option><option value="5000">5000 ms</option></select>
+      </label>
+    </div>
+    <div class="bench-actions">
+      <button id="bench-start" class="bench-start" type="button" disabled>START FINITE TEST</button>
+      <button id="bench-cancel" class="bench-cancel" type="button" disabled>CANCEL TEST</button>
+    </div>
+    <div id="bench-status" class="bench-status">Bench demonstration is not authorized.</div>
+  </section>
+
+  <section class="panel"><div id="event-log">Ready. Manual control is disabled until the status gate is released.</div></section>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const speed = $('speed');
+  const speedValue = $('speed-value');
+  const blocker = $('blocker');
+  const eventLog = $('event-log');
+  const armButton = $('arm');
+  const clearButton = $('clear');
+  const benchAuthorizeButton = $('bench-authorize');
+  const benchStartButton = $('bench-start');
+  const benchCancelButton = $('bench-cancel');
+  const benchMode = $('bench-mode');
+  const benchValue = $('bench-value');
+  const benchValueLabel = $('bench-value-label');
+  let armed = false;
+  let benchAuthorized = false;
+  let benchActive = false;
+  let activeDirection = null;
+  let driveTimer = null;
+  let requestInFlight = false;
+
+  function log(message, bad = false) {
+    eventLog.textContent = message;
+    eventLog.className = bad ? 'bad' : '';
+  }
+
+  async function post(path, body = {}) {
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body),
+      cache: 'no-store',
+      keepalive: path === '/api/stop' || path === '/api/release'
+    });
+    const payload = await response.json().catch(() => ({ok: false, error: {message: `HTTP ${response.status}`}}));
+    if (!response.ok || !payload.ok) {
+      throw new Error(payload.error?.message || `HTTP ${response.status}`);
+    }
+    return payload.result;
+  }
+
+  function updateSpeed() { speedValue.textContent = `${speed.value}%`; }
+  speed.addEventListener('input', updateSpeed);
+  updateSpeed();
+
+  function updateBenchMode() {
+    if (benchMode.value === 'RPM') {
+      benchValueLabel.textContent = 'Target RPM (1…75 magnitude)';
+      benchValue.min = '-75';
+      benchValue.max = '75';
+      benchValue.step = '0.1';
+      if (Math.abs(Number(benchValue.value)) > 75 || Math.abs(Number(benchValue.value)) < 1) benchValue.value = '12';
+    } else {
+      benchValueLabel.textContent = 'Duty value (-100…100)';
+      benchValue.min = '-100';
+      benchValue.max = '100';
+      benchValue.step = '1';
+      if (Number(benchValue.value) < -100 || Number(benchValue.value) > 100) benchValue.value = '20';
+    }
+  }
+  benchMode.addEventListener('change', updateBenchMode);
+  updateBenchMode();
+
+  function render(status) {
+    const mcu = status.mcu || {};
+    const sup = status.supervisor || {};
+    const inhibit = status.physical_inhibit || {};
+    const bench = status.bench || {};
+    armed = Boolean(status.manual?.armed);
+    benchAuthorized = Boolean(bench.authorized);
+    benchActive = Boolean(bench.active);
+    $('mcu-status').textContent = mcu.connected ? `${mcu.state_name} (${(mcu.age_s ?? 0).toFixed(2)}s)` : 'OFFLINE / STALE';
+    $('mcu-status').className = `value ${mcu.connected ? 'good' : 'bad'}`;
+    $('supervisor-status').textContent = `${sup.armed ? 'ARMED' : 'DISARMED'} · ${sup.gate_reason_name || '—'}`;
+    $('supervisor-status').className = `value ${sup.armed ? 'warn' : ''}`;
+    $('inhibit-status').textContent = inhibit.name || 'UNKNOWN';
+    $('inhibit-status').className = `value ${inhibit.verified_released ? 'good' : 'bad'}`;
+    $('fault-status').textContent = mcu.fault_hex ?? '—';
+    $('fault-status').className = `value ${mcu.fault_flags ? 'bad' : 'good'}`;
+    armButton.textContent = armed ? 'MANUAL ENABLED' : 'ENABLE MANUAL';
+    armButton.disabled = armed || benchAuthorized || benchActive;
+    document.querySelectorAll('.drive[data-direction]').forEach((button) => { button.disabled = benchAuthorized || benchActive; });
+    benchAuthorizeButton.disabled = armed || benchActive || benchAuthorized;
+    benchStartButton.disabled = !benchAuthorized || benchActive;
+    benchCancelButton.disabled = !benchActive;
+    const resultName = bench.completion_result || 'IDLE';
+    const request = bench.request;
+    const requestText = request ? `${request.requested_wheel} · ${request.mode} · ${request.mode === 'DUTY' ? `${request.duty_pct}%` : `${request.target_rpm} RPM`} · ${request.duration_ms} ms` : '—';
+    const last = bench.last_result;
+    $('bench-status').textContent = [
+      `Authorization: ${benchAuthorized ? 'READY' : 'NOT AUTHORIZED'}`,
+      `Service: ${bench.service_accepted ? 'ACCEPTED' : '—'} · Completion: ${resultName}`,
+      `Request: ${requestText}`,
+      last?.detail ? `Detail: ${last.detail}` : '',
+      `Physical inhibit telemetry: ${inhibit.name || 'UNKNOWN'} (UNKNOWN is not released)`,
+    ].filter(Boolean).join('\n');
+    const message = inhibit.blocker || (status.ok ? '' : 'MCU status is not fresh; motion remains disabled.');
+    blocker.textContent = message || '';
+    blocker.classList.toggle('visible', Boolean(message));
+  }
+
+  async function refresh() {
+    try {
+      const response = await fetch('/api/status', {cache: 'no-store'});
+      const payload = await response.json();
+      if (payload.ok) render(payload.status);
+    } catch (error) {
+      log(`Status connection lost: ${error.message}`, true);
+    }
+  }
+
+  async function heartbeat() {
+    try {
+      const result = await post('/api/heartbeat');
+      render(result);
+    } catch (error) {
+      log(`Heartbeat failed: ${error.message}`, true);
+      if (benchActive) {
+        try { await post('/api/stop'); } catch (_) { /* server watchdog remains authoritative */ }
+      }
+      await releaseLocal(false);
+    }
+  }
+
+  async function enableManual() {
+    try {
+      const result = await post('/api/arm');
+      render(result.status);
+      log('Manual authority enabled. Keep traction power disconnected until separately authorized.');
+    } catch (error) {
+      log(error.message, true);
+      refresh();
+    }
+  }
+
+  async function clearStop() {
+    try {
+      const result = await post('/api/clear');
+      render(result.status);
+      log('STOP/fault clear acknowledged. Review the physical inhibit before enabling manual control.');
+    } catch (error) { log(error.message, true); }
+  }
+
+  async function authorizeBench() {
+    try {
+      const result = await post('/api/bench/authorize', {
+        lifted_chassis: $('bench-lifted').checked,
+        cutoff_verified: $('bench-cutoff').checked,
+      });
+      render(result.status);
+      log('Bench demonstration authorized for one finite test. This is not ground-driving authority.');
+    } catch (error) { log(error.message, true); }
+  }
+
+  async function startBench() {
+    if (!benchAuthorized || benchActive) return;
+    try {
+      const result = await post('/api/bench/start', {
+        wheel: $('bench-wheel').value,
+        mode: benchMode.value,
+        value: Number(benchValue.value),
+        duration_ms: Number($('bench-duration').value),
+      });
+      render(result.status);
+      log(`Finite test service accepted (${result.request.mode} ${result.request.requested_wheel}); waiting for MCU completion.`);
+    } catch (error) { log(error.message, true); refresh(); }
+  }
+
+  async function cancelBench() {
+    try {
+      const result = await post('/api/bench/cancel');
+      render(result.status);
+      log('Bench cancellation acknowledged. No automatic restart will occur.');
+    } catch (error) { log(error.message, true); }
+  }
+
+  async function sendDrive() {
+    if (!activeDirection || requestInFlight) return;
+    requestInFlight = true;
+    try {
+      const result = await post('/api/drive', {direction: activeDirection, speed_pct: Number(speed.value)});
+      render(result.status);
+    } catch (error) {
+      log(error.message, true);
+      await releaseLocal(false);
+    } finally { requestInFlight = false; }
+  }
+
+  async function releaseLocal(report = true) {
+    const oldDirection = activeDirection;
+    activeDirection = null;
+    if (driveTimer) { clearInterval(driveTimer); driveTimer = null; }
+    document.querySelectorAll('.drive').forEach((button) => button.classList.remove('pressed'));
+    if (!armed) return;
+    try {
+      const result = await post('/api/release');
+      render(result.status);
+      if (report && oldDirection) log(`Released ${oldDirection}; output is zero.`);
+    } catch (error) { log(`Release failed: ${error.message}`, true); }
+  }
+
+  function startHold(direction, button) {
+    if (!armed) { log('Enable manual control first.', true); return; }
+    if (activeDirection && activeDirection !== direction) {
+      // Do not race a release and a new direction through the HTTP server.
+      // Release the current hold first; the next deliberate press can start
+      // the new direction from a known zero-output state.
+      releaseLocal(false);
+      return;
+    }
+    activeDirection = direction;
+    button.classList.add('pressed');
+    sendDrive();
+    if (driveTimer) clearInterval(driveTimer);
+    driveTimer = setInterval(sendDrive, 120);
+  }
+
+  document.querySelectorAll('[data-direction]').forEach((button) => {
+    const direction = button.dataset.direction;
+    button.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      button.setPointerCapture?.(event.pointerId);
+      startHold(direction, button);
+    });
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((name) => button.addEventListener(name, (event) => {
+      event.preventDefault();
+      if (activeDirection === direction) releaseLocal();
+      button.classList.remove('pressed');
+    }));
+  });
+
+  document.addEventListener('keydown', (event) => {
+    const key = event.key.toLowerCase();
+    const map = {arrowup: 'forward', w: 'forward', arrowdown: 'reverse', s: 'reverse', arrowleft: 'left', a: 'left', arrowright: 'right', d: 'right'};
+    if (key === ' ') { event.preventDefault(); post('/api/stop').then(() => { armed = false; refresh(); log('STOP latch requested.'); }).catch((error) => log(error.message, true)); return; }
+    if (map[key] && !event.repeat) { event.preventDefault(); const button = document.querySelector(`[data-direction="${map[key]}"]`); startHold(map[key], button); }
+  });
+  document.addEventListener('keyup', (event) => {
+    const map = {arrowup: 'forward', w: 'forward', arrowdown: 'reverse', s: 'reverse', arrowleft: 'left', a: 'left', arrowright: 'right', d: 'right'};
+    const direction = map[event.key.toLowerCase()];
+    if (direction && activeDirection === direction) { event.preventDefault(); releaseLocal(); }
+  });
+  window.addEventListener('blur', () => releaseLocal(false));
+  document.addEventListener('visibilitychange', () => { if (document.hidden) releaseLocal(false); });
+  window.addEventListener('pagehide', () => { navigator.sendBeacon('/api/stop', JSON.stringify({latch: true})); });
+
+  armButton.addEventListener('click', enableManual);
+  clearButton.addEventListener('click', clearStop);
+  benchAuthorizeButton.addEventListener('click', authorizeBench);
+  benchStartButton.addEventListener('click', startBench);
+  benchCancelButton.addEventListener('click', cancelBench);
+  $('stop').addEventListener('click', async () => { await releaseLocal(false); try { await post('/api/stop', {latch: true}); armed = false; refresh(); log('STOP latch requested. Clear it deliberately before re-enabling.', true); } catch (error) { log(error.message, true); } });
+  $('stop-small').addEventListener('click', async () => { await releaseLocal(false); try { await post('/api/stop', {latch: true}); armed = false; refresh(); log('STOP latch requested.', true); } catch (error) { log(error.message, true); } });
+
+  refresh();
+  setInterval(refresh, 500);
+  setInterval(heartbeat, 400);
+})();
+</script>
+</body>
+</html>

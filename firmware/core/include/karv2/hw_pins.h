@@ -51,7 +51,11 @@
 #define KV2_HARD_MAX_WATCHDOG_MS 350U
 #define KV2_HARD_MIN_REVERSAL_MS 80U
 #define KV2_HARD_MAX_REVERSAL_MS 1000U
+/* The explicit finite bench wheel-test service may exercise the full PWM
+ * range.  Normal config/session command paths remain limited by
+ * KV2_HARD_MAX_DUTY_PCT and the persisted operating profile. */
 #define KV2_HARD_MAX_DUTY_PCT 80
+#define KV2_HARD_MAX_BENCH_TEST_DUTY_PCT 100
 #define KV2_HARD_MAX_RPM 150.0f
 #define KV2_HARD_MIN_STALL_TIMEOUT_MS 150U
 #define KV2_HARD_MAX_STALL_TIMEOUT_MS 5000U
@@ -60,3 +64,23 @@
 #define KV2_HARD_DUTY_SLEW_PCT_PER_TICK 4
 #define KV2_HARD_RPM_SLEW_PER_TICK 5.0f
 #define KV2_STALL_DUTY_THRESHOLD_PCT 15
+
+/* Measured lifted-wheel breakaway characterization used only by the closed-
+ * loop RPM path.  These floors are deliberately below the normal 35% duty
+ * profile cap and never raise a requested/session cap.  The three wheels that
+ * start at approximately 20% receive a small margin; RR starts at
+ * approximately 25% and receives the corresponding margin.  Direct finite
+ * bench-duty tests do not use these values. */
+#define KV2_RPM_STARTUP_DUTY_FL_PCT 22
+#define KV2_RPM_STARTUP_DUTY_FR_PCT 22
+#define KV2_RPM_STARTUP_DUTY_RL_PCT 22
+#define KV2_RPM_STARTUP_DUTY_RR_PCT 27
+
+/* At 10 RPM and approximately 20 PPR, one encoder pulse takes about 302 ms.
+ * Add a bounded startup/phase margin after the measured duty floor, while
+ * retaining the configured timeout for normal and faster RPM operation. */
+#define KV2_RPM_STALL_STARTUP_GRACE_MS 100U
+/* One telemetry period plus a small control-tick phase allowance.  This is
+ * applied only while waiting for the initial encoder progress threshold, not
+ * to the sustained-running stall timeout. */
+#define KV2_RPM_STALL_DEADLINE_MARGIN_MS 50U

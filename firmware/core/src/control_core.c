@@ -26,6 +26,168 @@ static int8_t sign_f32(float v)
     return 0;
 }
 
+static int16_t rpm_startup_duty_pct(int wheel)
+{
+    switch (wheel) {
+    case KV2_WHEEL_FL:
+        return KV2_RPM_STARTUP_DUTY_FL_PCT;
+    case KV2_WHEEL_FR:
+        return KV2_RPM_STARTUP_DUTY_FR_PCT;
+    case KV2_WHEEL_RL:
+        return KV2_RPM_STARTUP_DUTY_RL_PCT;
+    case KV2_WHEEL_RR:
+        return KV2_RPM_STARTUP_DUTY_RR_PCT;
+    default:
+        return KV2_STALL_DUTY_THRESHOLD_PCT;
+    }
+}
+
+static float rpm_effective_ff(const Kv2ControlCore *core, int wheel, float target_rpm, int16_t duty_cap)
+{
+    const float configured_ff = core->config.pid_ff[wheel];
+    const float target_abs = fabsf(target_rpm);
+    if (!isfinite(target_abs) || target_abs < 1.0f || duty_cap <= 0) {
+        return configured_ff;
+    }
+
+    const int16_t startup_floor = rpm_startup_duty_pct(wheel) < duty_cap
+                                      ? rpm_startup_duty_pct(wheel)
+                                      : duty_cap;
+    if (startup_floor <= 0) {
+        return configured_ff;
+    }
+
+    /* The measured breakaway duty is a baseline, not a permanent clamp that
+     * the PI term must spend several seconds overcoming.  Make the baseline
+     * part of feed-forward at low target RPM, while retaining the configured
+     * feed-forward value for the normal operating range. */
+    const float floor_ff = (float)startup_floor / target_abs;
+    return floor_ff > configured_ff ? floor_ff : configured_ff;
+}
+
+static uint32_t elapsed_ms_saturated(uint64_t now_ms, uint64_t since_ms)
+{
+    if (now_ms <= since_ms) {
+        return 0u;
+    }
+    const uint64_t elapsed = now_ms - since_ms;
+    return elapsed > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed;
+}
+
+static uint32_t rpm_startup_stall_window_ms(const Kv2ControlCore *core, int wheel)
+{
+    uint32_t window_ms = core->config.stall_timeout_ms;
+    const float target_rpm = fabsf(core->target_rpm[wheel]);
+    const float ppr = core->config.encoder_ppr[wheel];
+    if (target_rpm < 1.0f || !isfinite(target_rpm) || ppr < 1.0f || !isfinite(ppr)) {
+        return window_ms;
+    }
+
+    /* A single encoder count is real progress at this resolution.  The
+     * startup allowance is therefore for the first expected pulse, not for
+     * two quantized counts.  The configured timeout remains authoritative
+     * when it is already longer, and the hard 5 s bound remains in force. */
+    const float expected_pulse_ms = 60000.0f / (target_rpm * ppr);
+    const float pulse_budget_ms =
+        expected_pulse_ms +
+        (float)KV2_RPM_STALL_STARTUP_GRACE_MS +
+        (float)KV2_RPM_STALL_DEADLINE_MARGIN_MS;
+    if (!isfinite(pulse_budget_ms) || pulse_budget_ms <= (float)window_ms) {
+        return window_ms;
+    }
+
+    uint64_t bounded_ms = (uint64_t)ceilf(pulse_budget_ms);
+    if (bounded_ms > KV2_HARD_MAX_STALL_TIMEOUT_MS) {
+        bounded_ms = KV2_HARD_MAX_STALL_TIMEOUT_MS;
+    }
+    if (bounded_ms > window_ms) {
+        window_ms = (uint32_t)bounded_ms;
+    }
+    return window_ms;
+}
+
+static void update_rpm_tracking_diagnostic(Kv2ControlCore *core, int wheel, uint64_t now_ms, bool rpm_mode)
+{
+    if (!rpm_mode || !isfinite(core->target_rpm[wheel]) ||
+        fabsf(core->target_rpm[wheel]) < 1.0f || !core->rpm_outputs[wheel].rpm_valid ||
+        !isfinite(core->rpm_outputs[wheel].measured_rpm)) {
+        return;
+    }
+
+    const float target_abs = fabsf(core->target_rpm[wheel]);
+    const float error = fabsf(core->target_rpm[wheel] - core->rpm_outputs[wheel].measured_rpm);
+    const float tolerance = fmaxf(1.0f, target_abs * 0.20f);
+    if (error > tolerance) {
+        if (!core->rpm_tracking_error[wheel]) {
+            core->rpm_tracking_error[wheel] = true;
+            core->rpm_error_since_ms[wheel] = now_ms;
+        }
+        core->rpm_tracking_error_ms[wheel] = elapsed_ms_saturated(now_ms, core->rpm_error_since_ms[wheel]);
+    } else {
+        core->rpm_tracking_error[wheel] = false;
+        core->rpm_error_since_ms[wheel] = 0u;
+        core->rpm_tracking_error_ms[wheel] = 0u;
+    }
+}
+
+static void capture_stall_fault(Kv2ControlCore *core, int wheel, uint64_t now_ms)
+{
+    core->stall_phase[wheel] = KV2_STALL_PHASE_LOST_MOTION;
+    core->stall_fault_snapshot_valid[wheel] = true;
+    core->stall_fault_applied_duty_pct[wheel] = core->applied_duty_pct[wheel];
+    core->stall_fault_rpm_outputs[wheel] = core->rpm_outputs[wheel];
+    core->stall_no_progress_ms[wheel] = elapsed_ms_saturated(now_ms, core->stall_last_progress_ms[wheel]);
+}
+
+static uint64_t rpm_zero_timeout_us(const Kv2ControlCore *core, int wheel, bool rpm_mode)
+{
+    if (!rpm_mode) {
+        return KV2_RPM_ZERO_TIMEOUT_US;
+    }
+
+    const float target_rpm = fabsf(core->target_rpm[wheel]);
+    const float ppr = core->config.encoder_ppr[wheel];
+    if (target_rpm < 1.0f || !isfinite(target_rpm) || ppr < 1.0f || !isfinite(ppr)) {
+        return KV2_RPM_ZERO_TIMEOUT_US;
+    }
+
+    /* Do not discard the sparse pulse history before the next legitimate
+     * pulse can arrive.  The same 100 ms bounded margin used by stall timing
+     * covers startup phase and sensor-task scheduling. */
+    const float expected_pulse_us = 60000000.0f / (target_rpm * ppr);
+    const float timeout_us = expected_pulse_us +
+                             (float)KV2_RPM_STALL_STARTUP_GRACE_MS * 1000.0f;
+    if (!isfinite(timeout_us) || timeout_us <= (float)KV2_RPM_ZERO_TIMEOUT_US) {
+        return KV2_RPM_ZERO_TIMEOUT_US;
+    }
+
+    uint64_t bounded_us = (uint64_t)ceilf(timeout_us);
+    const uint64_t hard_max_us = (uint64_t)KV2_HARD_MAX_STALL_TIMEOUT_MS * 1000ULL;
+    if (bounded_us > hard_max_us) {
+        bounded_us = hard_max_us;
+    }
+    return bounded_us;
+}
+
+static int16_t rpm_stall_threshold_pct(int wheel, int16_t duty_cap)
+{
+    const int16_t cap = duty_cap > 0 ? duty_cap : 0;
+    int16_t threshold = KV2_STALL_DUTY_THRESHOLD_PCT;
+    const int16_t startup_floor = rpm_startup_duty_pct(wheel);
+
+    /* If the active cap is below the measured floor, monitor at the cap so a
+     * deliberately constrained command remains protected.  Otherwise begin
+     * the no-pulse clock at the wheel's measured breakaway duty instead of
+     * timing from an ineffective 15% output. */
+    if (cap < threshold) {
+        threshold = cap;
+    }
+    if (startup_floor <= cap && startup_floor > threshold) {
+        threshold = startup_floor;
+    }
+    return threshold > 0 ? threshold : 1;
+}
+
 bool kv2_control_all_zero_applied(const Kv2ControlCore *core)
 {
     if (core == NULL) {
@@ -66,6 +228,7 @@ static void zero_targets_and_pids(Kv2ControlCore *core)
     for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
         kv2_pid_reset(&core->pids[i]);
         core->stall_monitoring[i] = false;
+        core->stall_startup[i] = false;
     }
 }
 
@@ -405,8 +568,8 @@ Kv2WheelTestReject kv2_control_wheel_test(
         return KV2_TEST_REJECT_INVALID_ARGS;
     }
     if (mode == KV2_TEST_MODE_DUTY) {
-        if (duty_pct == 0 || duty_pct < -core->config.max_duty_pct ||
-            duty_pct > core->config.max_duty_pct) {
+        if (duty_pct < -KV2_HARD_MAX_BENCH_TEST_DUTY_PCT ||
+            duty_pct > KV2_HARD_MAX_BENCH_TEST_DUTY_PCT) {
             return KV2_TEST_REJECT_INVALID_ARGS;
         }
     } else if (mode == KV2_TEST_MODE_RPM) {
@@ -487,8 +650,25 @@ void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_
         return;
     }
 
-    /* 1. Hardware inhibit check (if wired and configured) always wins. */
-    if (sensor_in->physical_inhibit == KV2_INHIBIT_ASSERTED_STOP) {
+    /* 1. Hardware inhibit check always wins once command authority exists.
+     * A disabled GPIO4 feedback input truthfully reports UNKNOWN.  That
+     * explicit, finite wheel-test path is allowed to run only under the
+     * operator's independent physical motor-power cutoff.  UNKNOWN remains
+     * fail-closed for normal manual/autonomous authority and for a configured
+     * feedback input (including a configured-input read failure). */
+    const bool command_authority = (core->state == KV2_STATE_ARMED_IDLE ||
+                                    core->state == KV2_STATE_ACTIVE_DUTY ||
+                                    core->state == KV2_STATE_ACTIVE_RPM ||
+                                    core->state == KV2_STATE_WHEEL_TEST);
+    const bool allow_unconfigured_bench_unknown =
+        core->state == KV2_STATE_WHEEL_TEST &&
+        !sensor_in->physical_inhibit_configured &&
+        sensor_in->physical_inhibit == KV2_INHIBIT_UNKNOWN;
+    const bool configured_feedback_released =
+        sensor_in->physical_inhibit_configured &&
+        sensor_in->physical_inhibit == KV2_INHIBIT_RELEASED_RUN;
+    if (command_authority && !allow_unconfigured_bench_unknown &&
+        !configured_feedback_released) {
         kv2_control_latch_fault(core, KV2_FAULT_INHIBIT_TRIP, now_ms);
     }
 
@@ -517,16 +697,21 @@ void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_
     }
 
     /* 3. Update sparse-pulse RPM estimators using PREVIOUS tick's applied duty polarity. */
+    const bool rpm_mode_for_estimator = (core->state == KV2_STATE_ACTIVE_RPM) ||
+                                        (core->state == KV2_STATE_WHEEL_TEST &&
+                                         core->wheel_test.mode == KV2_TEST_MODE_RPM);
     for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
-        core->rpm_outputs[i] = kv2_rpm_tracker_update(
+        core->rpm_outputs[i] = kv2_rpm_tracker_update_with_timeout(
             &core->rpm_trackers[i],
             sensor_in->encoder_count[i],
             sensor_in->stamp_us,
             sensor_in->encoder_valid[i],
             core->config.encoder_ppr[i],
             core->applied_duty_pct[i],
-            core->reversing_deadtime[i]
+            core->reversing_deadtime[i],
+            rpm_zero_timeout_us(core, i, rpm_mode_for_estimator)
         );
+        update_rpm_tracking_diagnostic(core, i, now_ms, rpm_mode_for_estimator);
     }
 
     /* 4. If disarmed / stop-latched / fault / hardware not ready -> immediate zero. */
@@ -539,6 +724,17 @@ void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_
         return;
     }
 
+    const bool rpm_mode = (core->state == KV2_STATE_ACTIVE_RPM) ||
+                          (core->state == KV2_STATE_WHEEL_TEST &&
+                           core->wheel_test.mode == KV2_TEST_MODE_RPM);
+    const bool bench_duty_test = (core->state == KV2_STATE_WHEEL_TEST &&
+                                  core->wheel_test.mode == KV2_TEST_MODE_DUTY);
+    const int16_t duty_cap = bench_duty_test
+                                 ? KV2_HARD_MAX_BENCH_TEST_DUTY_PCT
+                                 : ((core->state == KV2_STATE_WHEEL_TEST)
+                                        ? core->config.max_duty_pct
+                                        : core->session_max_duty_pct);
+
     /* 5. Stall detection for closed-loop RPM mode (or high sustained bench duty). */
     const bool check_stall = (core->state == KV2_STATE_ACTIVE_RPM) ||
                              (core->state == KV2_STATE_WHEEL_TEST &&
@@ -546,40 +742,64 @@ void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_
     if (check_stall) {
         for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
             const int16_t applied = core->applied_duty_pct[i];
-            if (abs(applied) >= KV2_STALL_DUTY_THRESHOLD_PCT && sensor_in->encoder_valid[i]) {
+            const int16_t stall_threshold = rpm_stall_threshold_pct(i, duty_cap);
+            if (abs(applied) >= stall_threshold && sensor_in->encoder_valid[i]) {
                 if (!core->stall_monitoring[i]) {
                     core->stall_monitoring[i] = true;
+                    core->stall_startup[i] = true;
+                    core->stall_phase[i] = KV2_STALL_PHASE_STARTUP;
                     core->stall_anchor_ms[i] = now_ms;
                     core->stall_anchor_count[i] = sensor_in->encoder_count[i];
+                    core->stall_last_progress_ms[i] = now_ms;
+                    core->stall_last_progress_count[i] = sensor_in->encoder_count[i];
+                    core->stall_no_progress_ms[i] = 0u;
+                    core->rpm_tracking_error[i] = false;
+                    core->rpm_error_since_ms[i] = 0u;
+                    core->rpm_tracking_error_ms[i] = 0u;
+                    core->stall_fault_snapshot_valid[i] = false;
                 } else {
-                    const int64_t dcnt = sensor_in->encoder_count[i] - core->stall_anchor_count[i];
-                    if (dcnt >= (int64_t)core->config.stall_min_delta_counts) {
+                    const int64_t count = sensor_in->encoder_count[i];
+                    /* Any positive encoder progress refreshes the motion-loss
+                     * clock. Requiring two low-PPR counts in one timeout
+                     * window confuses a slow motor with a stopped motor. */
+                    if (count > core->stall_last_progress_count[i]) {
+                        core->stall_last_progress_ms[i] = now_ms;
+                        core->stall_last_progress_count[i] = count;
                         core->stall_anchor_ms[i] = now_ms;
-                        core->stall_anchor_count[i] = sensor_in->encoder_count[i];
-                    } else if (now_ms >= core->stall_anchor_ms[i] &&
-                               (now_ms - core->stall_anchor_ms[i]) >= core->config.stall_timeout_ms) {
-                        kv2_control_latch_fault(core, (KV2_FAULT_STALL_FL << i), now_ms);
-                        return;
+                        core->stall_anchor_count[i] = count;
+                        core->stall_no_progress_ms[i] = 0u;
+                        core->stall_startup[i] = false;
+                        core->stall_phase[i] = KV2_STALL_PHASE_TRACKING;
+                    } else {
+                        core->stall_no_progress_ms[i] =
+                            elapsed_ms_saturated(now_ms, core->stall_last_progress_ms[i]);
+                        const uint32_t stall_window_ms = core->stall_startup[i]
+                                                             ? rpm_startup_stall_window_ms(core, i)
+                                                             : core->config.stall_timeout_ms;
+                        core->stall_phase[i] = core->stall_startup[i]
+                                                   ? KV2_STALL_PHASE_STARTUP
+                                                   : KV2_STALL_PHASE_TRACKING;
+                        if (core->stall_no_progress_ms[i] >= stall_window_ms) {
+                            capture_stall_fault(core, i, now_ms);
+                            kv2_control_latch_fault(core, (KV2_FAULT_STALL_FL << i), now_ms);
+                            return;
+                        }
                     }
                 }
             } else {
                 core->stall_monitoring[i] = false;
+                core->stall_startup[i] = false;
             }
         }
     } else {
         for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
             core->stall_monitoring[i] = false;
+            core->stall_startup[i] = false;
         }
     }
 
     /* 6. Compute desired per-wheel duty and enforce reversal deadtime + slew limit. */
     const float dt_s = (float)KV2_CONTROL_PERIOD_MS / 1000.0f;
-    const bool rpm_mode = (core->state == KV2_STATE_ACTIVE_RPM) ||
-                          (core->state == KV2_STATE_WHEEL_TEST &&
-                           core->wheel_test.mode == KV2_TEST_MODE_RPM);
-    const int16_t duty_cap = (core->state == KV2_STATE_WHEEL_TEST)
-                                 ? core->config.max_duty_pct
-                                 : core->session_max_duty_pct;
 
     for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
         int16_t desired = 0;
@@ -603,7 +823,7 @@ void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_
                     .kp = core->config.pid_kp[i],
                     .ki = core->config.pid_ki[i],
                     .kd = core->config.pid_kd[i],
-                    .ff = core->config.pid_ff[i],
+                    .ff = rpm_effective_ff(core, i, tgt, duty_cap),
                     .max_duty_pct = duty_cap,
                 };
                 desired = kv2_pid_step(
@@ -614,6 +834,19 @@ void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_
                     core->rpm_outputs[i].rpm_valid,
                     dt_s
                 );
+                const int16_t effective_startup_floor =
+                    rpm_startup_duty_pct(i) < duty_cap ? rpm_startup_duty_pct(i) : duty_cap;
+                /* The breakaway floor is only a startup/invalid-measurement
+                 * aid.  Once a reciprocal-period RPM estimate is valid, the
+                 * PI output may move below that floor; otherwise a valid
+                 * overspeed could never converge downward. */
+                const bool need_startup_floor =
+                    core->stall_startup[i] || !core->rpm_outputs[i].rpm_valid ||
+                    !isfinite(core->rpm_outputs[i].measured_rpm);
+                if (need_startup_floor && effective_startup_floor > 0 &&
+                    abs(desired) < effective_startup_floor) {
+                    desired = (int16_t)(desired_sign * effective_startup_floor);
+                }
             }
         } else {
             desired = core->requested_duty_pct[i];
@@ -634,7 +867,13 @@ void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_
             }
         }
 
-        const int16_t next_applied = slew_limit_duty(core->applied_duty_pct[i], desired);
+        /* A finite, explicitly-authorized bench duty test is a direct PWM
+         * diagnostic.  Keep reversal deadtime above, then apply the requested
+         * signed duty without the normal operating-profile slew/cap path.
+         * All normal and RPM-controlled paths retain the existing slew limit. */
+        const int16_t next_applied = bench_duty_test
+                                         ? desired
+                                         : slew_limit_duty(core->applied_duty_pct[i], desired);
         if (core->applied_duty_pct[i] != 0 && next_applied == 0) {
             core->zero_since_ms[i] = now_ms;
         }

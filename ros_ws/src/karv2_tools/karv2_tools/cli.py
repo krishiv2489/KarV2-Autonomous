@@ -22,7 +22,7 @@ from karv2_base.config_loader import (
     save_robot_profile_with_backup,
     validate_mission_profile,
 )
-from karv2_interfaces.msg import WheelCommand, WheelState
+from karv2_interfaces.msg import McuStatus, WheelCommand, WheelState
 from karv2_interfaces.srv import McuConfig, McuWheelTest, MissionCommand, SupervisorArm
 
 from .calibration_math import (
@@ -36,6 +36,199 @@ from .calibration_math import (
 WHEEL_NAMES = ("FL", "FR", "RL", "RR")
 CLI_DISCOVERY_TIMEOUT_S = 5.0
 CALIBRATION_MAX_TOPIC_AGE_S = 0.5
+MOTOR_TEST_SAMPLE_TIMEOUT_S = 5.0
+MOTOR_TEST_STATUS_MAX_AGE_S = 0.75
+MOTOR_TEST_COMPLETION_MARGIN_S = 2.0
+
+
+def _bench_duty_arg(value: str) -> int:
+    try:
+        duty = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("bench duty must be an integer from -100 to 100") from exc
+    if duty < -100 or duty > 100:
+        raise argparse.ArgumentTypeError("bench duty must be between -100 and 100 percent")
+    return duty
+
+
+def _wheel_state_key(ws: WheelState | None) -> tuple[int, int, int] | None:
+    if ws is None:
+        return None
+    return (int(ws.boot_id), int(ws.sample_seq), int(ws.mcu_stamp_us))
+
+
+def _encoder_counter_delta(initial: int, final: int) -> int:
+    """Return a signed int64 counter delta, including the one-wrap case."""
+    raw = int(final) - int(initial)
+    int64_modulus = 1 << 64
+    int64_half_range = 1 << 63
+    if raw > int64_half_range:
+        raw -= int64_modulus
+    elif raw < -int64_half_range:
+        raw += int64_modulus
+    return raw
+
+
+def _wait_for_fresh_disarmed_wheel_state(
+    cli,
+    *,
+    label: str,
+    previous_key: tuple[int, int, int] | None,
+    expected_boot_id: int | None,
+    min_mcu_stamp_us: int | None = None,
+    timeout_s: float = MOTOR_TEST_SAMPLE_TIMEOUT_S,
+) -> tuple[WheelState | None, McuStatus | None, str | None]:
+    """Wait for a new, valid, disarmed WheelState/status pair.
+
+    A cached ROS message is not a baseline.  The sample must be newer than the
+    caller's reference, all four encoder channels must be valid, the MCU boot
+    ID must remain stable, and the status must still describe a disarmed,
+    fault-free MCU.  This is deliberately host-side and does not alter the
+    firmware motor-test contract.
+    """
+    deadline = time.monotonic() + timeout_s
+    last_reason = "missing_wheel_state"
+    while time.monotonic() < deadline:
+        snap = cli.snapshot()
+        ws = snap.get("wheel_state")
+        status = snap.get("mcu_status")
+        wheel_age = snap.get("wheel_age_s")
+        status_age = snap.get("mcu_age_s")
+
+        if ws is None or wheel_age is None or float(wheel_age) > CALIBRATION_MAX_TOPIC_AGE_S:
+            last_reason = "stale_or_missing_wheel_state"
+        elif status is None or status_age is None or float(status_age) > MOTOR_TEST_STATUS_MAX_AGE_S:
+            last_reason = "stale_or_missing_mcu_status"
+        elif int(ws.boot_id) == 0 or int(status.boot_id) == 0:
+            last_reason = "invalid_zero_boot_id"
+        elif int(ws.boot_id) != int(status.boot_id):
+            return None, status, "telemetry_boot_mismatch"
+        elif expected_boot_id is not None and int(ws.boot_id) != expected_boot_id:
+            return None, status, "mcu_reboot_detected"
+        elif previous_key is not None and int(ws.boot_id) != previous_key[0]:
+            return None, status, "mcu_reboot_detected"
+        elif min_mcu_stamp_us is not None and int(ws.mcu_stamp_us) <= min_mcu_stamp_us:
+            last_reason = "waiting_for_post_completion_sample"
+        elif previous_key is not None and int(ws.mcu_stamp_us) <= previous_key[2]:
+            last_reason = "waiting_for_new_wheel_state_sample"
+        elif not all(bool(v) for v in ws.encoder_valid):
+            last_reason = "invalid_encoder_sample"
+        elif int(status.state) != WheelState.STATE_DISARMED:
+            last_reason = f"mcu_not_disarmed_state_{int(status.state)}"
+        elif bool(status.wheel_test_active):
+            last_reason = "wheel_test_still_active"
+        elif int(status.fault_flags) != 0:
+            last_reason = "mcu_fault_active"
+        else:
+            return ws, status, None
+
+        time.sleep(0.02)
+    return None, None, f"{label}:{last_reason}"
+
+
+def _wait_for_wheel_test_completion(
+    cli,
+    *,
+    expected_boot_id: int,
+    request_status_stamp_us: int,
+    timeout_s: float,
+) -> tuple[McuStatus | None, str]:
+    """Wait for a fresh MCU completion result, not merely service acceptance."""
+    result_names = {
+        McuStatus.TEST_RESULT_NONE: "NONE",
+        McuStatus.TEST_RESULT_RUNNING: "RUNNING",
+        McuStatus.TEST_RESULT_COMPLETED: "COMPLETED",
+        McuStatus.TEST_RESULT_CANCELLED: "CANCELLED",
+        McuStatus.TEST_RESULT_FAULTED: "FAULTED",
+    }
+    deadline = time.monotonic() + timeout_s
+    last_status: McuStatus | None = None
+    seen_running = False
+    while time.monotonic() < deadline:
+        snap = cli.snapshot()
+        status = snap.get("mcu_status")
+        age = snap.get("mcu_age_s")
+        if status is None or age is None or float(age) > MOTOR_TEST_STATUS_MAX_AGE_S:
+            time.sleep(0.02)
+            continue
+        last_status = status
+        if int(status.boot_id) != expected_boot_id:
+            return status, "MCU_REBOOT_DETECTED"
+        if int(status.mcu_stamp_us) <= request_status_stamp_us:
+            time.sleep(0.02)
+            continue
+
+        result_code = int(status.wheel_test_last_result)
+        result_name = result_names.get(result_code, f"UNKNOWN_{result_code}")
+        if (
+            result_code == McuStatus.TEST_RESULT_RUNNING
+            or bool(status.wheel_test_active)
+            or int(status.state) == WheelState.STATE_WHEEL_TEST
+        ):
+            # A previously completed test remains in wheel_test_last_result
+            # until the next request.  Require evidence that this accepted
+            # request actually entered WHEEL_TEST before trusting COMPLETED.
+            seen_running = True
+        if result_code == McuStatus.TEST_RESULT_FAULTED or int(status.fault_flags) != 0:
+            return status, "FAULTED"
+        if result_code == McuStatus.TEST_RESULT_CANCELLED:
+            return status, "CANCELLED"
+        if (
+            result_code == McuStatus.TEST_RESULT_COMPLETED
+            and not bool(status.wheel_test_active)
+            and int(status.state) == WheelState.STATE_DISARMED
+            and seen_running
+        ):
+            return status, "COMPLETED"
+        if result_code not in {
+            McuStatus.TEST_RESULT_NONE,
+            McuStatus.TEST_RESULT_RUNNING,
+            McuStatus.TEST_RESULT_COMPLETED,
+        }:
+            return status, result_name
+        time.sleep(0.02)
+    if last_status is not None and int(last_status.boot_id) != expected_boot_id:
+        return last_status, "MCU_REBOOT_DETECTED"
+    return last_status, "COMPLETION_TIMEOUT"
+
+
+def _motor_test_report(
+    *,
+    args: argparse.Namespace,
+    service_accepted: bool,
+    completion_result: str,
+    initial_counts: list[int] | None = None,
+    final_counts: list[int] | None = None,
+    encoder_deltas: list[int] | None = None,
+    baseline: WheelState | None = None,
+    final: WheelState | None = None,
+    response: Any = None,
+    cancel_response: Any = None,
+    service_timeout: bool = False,
+) -> None:
+    report = {
+        "accepted": bool(service_accepted),
+        "service_accepted": bool(service_accepted),
+        "completion_result": completion_result,
+        "requested_wheel": args.wheel.upper(),
+        "wheel_mask": 1 << WHEEL_NAMES.index(args.wheel.upper()) if args.wheel.upper() != "ALL" else 15,
+        "mode": "RPM" if args.rpm is not None else "DUTY",
+        "duration_ms": int(args.duration_ms),
+        "duty_pct": int(args.duty),
+        "target_rpm": float(args.rpm) if args.rpm is not None else None,
+        "initial_counts": initial_counts,
+        "final_counts": final_counts,
+        "encoder_deltas": encoder_deltas,
+        "actual_deltas": encoder_deltas,
+        "boot_id": int(baseline.boot_id) if baseline is not None else None,
+        "baseline_sample_seq": int(baseline.sample_seq) if baseline is not None else None,
+        "final_sample_seq": int(final.sample_seq) if final is not None else None,
+        "reject_reason": int(response.reject_reason) if response is not None and hasattr(response, "reject_reason") else None,
+        "response_state": int(response.state) if response is not None and hasattr(response, "state") else None,
+        "service_timeout": bool(service_timeout),
+        "cancel_accepted": bool(cancel_response.accepted) if cancel_response is not None else None,
+    }
+    print(json.dumps(report, indent=2))
 
 
 def _default_repo_root() -> Path:
@@ -342,8 +535,82 @@ def _cmd_motor_test(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTERM, _on_sig)
     try:
         time.sleep(0.5)
-        before = cli.snapshot()["wheel_state"]
-        start_counts = [int(x) for x in before.encoder_count] if before else [0, 0, 0, 0]
+        # Cancellation is a safety operation, not a measurement operation. It
+        # must remain usable when telemetry has already gone stale or the
+        # encoder stream is unavailable; do not require a baseline before
+        # issuing the authoritative cancel request.
+        if args.cancel:
+            res = cli.wheel_test(
+                wheel_mask=0,
+                mode=McuWheelTest.Request.TEST_MODE_DUTY,
+                duty_pct=0,
+                target_rpm=0.0,
+                duration_ms=50,
+                cancel=True,
+            )
+            if res is None:
+                print("ERROR: motor-test cancel service timeout/unavailable.", file=sys.stderr)
+                _motor_test_report(
+                    args=args,
+                    service_accepted=False,
+                    completion_result="SERVICE_TIMEOUT_OR_UNAVAILABLE",
+                    service_timeout=True,
+                )
+                return 1
+            if not res.accepted:
+                print(f"ERROR: motor-test cancel rejected (reason={int(res.reject_reason)}).", file=sys.stderr)
+                _motor_test_report(
+                    args=args,
+                    service_accepted=False,
+                    completion_result="REJECTED",
+                    response=res,
+                )
+                return 1
+            _motor_test_report(
+                args=args,
+                service_accepted=True,
+                completion_result="CANCEL_REQUEST_ACCEPTED",
+                response=res,
+            )
+            return 0
+
+        initial_snapshot = cli.snapshot()
+        anchor_ws = initial_snapshot.get("wheel_state")
+        anchor_status = initial_snapshot.get("mcu_status")
+        anchor_key = _wheel_state_key(anchor_ws)
+        anchor_boot_id = None
+        if anchor_ws is not None and anchor_status is not None:
+            if int(anchor_ws.boot_id) != int(anchor_status.boot_id):
+                _motor_test_report(
+                    args=args,
+                    service_accepted=False,
+                    completion_result="TELEMETRY_BOOT_MISMATCH",
+                )
+                return 1
+            anchor_boot_id = int(anchor_ws.boot_id)
+        elif anchor_ws is not None:
+            anchor_boot_id = int(anchor_ws.boot_id)
+        elif anchor_status is not None:
+            anchor_boot_id = int(anchor_status.boot_id)
+
+        baseline, baseline_status, baseline_error = _wait_for_fresh_disarmed_wheel_state(
+            cli,
+            label="motor-test baseline",
+            previous_key=anchor_key,
+            expected_boot_id=anchor_boot_id,
+        )
+        if baseline is None or baseline_status is None:
+            print(f"ERROR: motor-test baseline unavailable: {baseline_error}", file=sys.stderr)
+            _motor_test_report(
+                args=args,
+                service_accepted=False,
+                completion_result="BASELINE_UNAVAILABLE",
+            )
+            return 1
+
+        start_counts = [int(x) for x in baseline.encoder_count]
+        expected_boot_id = int(baseline.boot_id)
+        request_status_stamp_us = int(baseline_status.mcu_stamp_us)
         mode = McuWheelTest.Request.TEST_MODE_RPM if args.rpm is not None else McuWheelTest.Request.TEST_MODE_DUTY
         res = cli.wheel_test(
             wheel_mask=mask,
@@ -353,17 +620,98 @@ def _cmd_motor_test(args: argparse.Namespace) -> int:
             duration_ms=args.duration_ms,
             cancel=args.cancel,
         )
-        if res is None or not res.accepted:
-            print(f"Motor test rejected/unavailable: {res}", file=sys.stderr)
+        if res is None:
+            print("ERROR: motor-test service timeout/unavailable; attempting a safe cancel.", file=sys.stderr)
+            cancel_res = cli.wheel_test(
+                wheel_mask=0,
+                mode=McuWheelTest.Request.TEST_MODE_DUTY,
+                duty_pct=0,
+                target_rpm=0.0,
+                duration_ms=50,
+                cancel=True,
+            )
+            _motor_test_report(
+                args=args,
+                service_accepted=False,
+                completion_result="SERVICE_TIMEOUT_OR_UNAVAILABLE",
+                initial_counts=start_counts,
+                baseline=baseline,
+                cancel_response=cancel_res,
+                service_timeout=True,
+            )
             return 1
-        if args.cancel:
-            print("Motor test cancelled.")
-            return 0
-        time.sleep(args.duration_ms / 1000.0 + 0.25)
-        after = cli.snapshot()["wheel_state"]
-        end_counts = [int(x) for x in after.encoder_count] if after else start_counts
-        deltas = [int(end_counts[i] - start_counts[i]) for i in range(4)]
-        print(json.dumps({"accepted": True, "wheel": args.wheel.upper(), "duration_ms": int(args.duration_ms), "encoder_deltas": deltas}, indent=2))
+        if not res.accepted:
+            print(f"ERROR: motor-test rejected (reason={int(res.reject_reason)}).", file=sys.stderr)
+            _motor_test_report(
+                args=args,
+                service_accepted=False,
+                completion_result="REJECTED",
+                initial_counts=start_counts,
+                baseline=baseline,
+                response=res,
+            )
+            return 1
+        completion_status, completion_result = _wait_for_wheel_test_completion(
+            cli,
+            expected_boot_id=expected_boot_id,
+            request_status_stamp_us=request_status_stamp_us,
+            timeout_s=max(3.0, (float(args.duration_ms) / 1000.0) + MOTOR_TEST_COMPLETION_MARGIN_S),
+        )
+        if completion_result != "COMPLETED" or completion_status is None:
+            print(f"ERROR: motor-test did not complete successfully: {completion_result}", file=sys.stderr)
+            cancel_res = None
+            if completion_result == "COMPLETION_TIMEOUT":
+                cancel_res = cli.wheel_test(
+                    wheel_mask=0,
+                    mode=McuWheelTest.Request.TEST_MODE_DUTY,
+                    duty_pct=0,
+                    target_rpm=0.0,
+                    duration_ms=50,
+                    cancel=True,
+                )
+            _motor_test_report(
+                args=args,
+                service_accepted=True,
+                completion_result=completion_result,
+                initial_counts=start_counts,
+                baseline=baseline,
+                response=res,
+                cancel_response=cancel_res,
+            )
+            return 1
+
+        after, _, post_error = _wait_for_fresh_disarmed_wheel_state(
+            cli,
+            label="motor-test final sample",
+            previous_key=_wheel_state_key(baseline),
+            expected_boot_id=expected_boot_id,
+            min_mcu_stamp_us=int(completion_status.mcu_stamp_us),
+        )
+        if after is None:
+            print(f"ERROR: motor-test final encoder sample unavailable: {post_error}", file=sys.stderr)
+            _motor_test_report(
+                args=args,
+                service_accepted=True,
+                completion_result="POST_SAMPLE_UNAVAILABLE",
+                initial_counts=start_counts,
+                baseline=baseline,
+                response=res,
+            )
+            return 1
+
+        end_counts = [int(x) for x in after.encoder_count]
+        deltas = [_encoder_counter_delta(start_counts[i], end_counts[i]) for i in range(4)]
+        _motor_test_report(
+            args=args,
+            service_accepted=True,
+            completion_result="COMPLETED",
+            initial_counts=start_counts,
+            final_counts=end_counts,
+            encoder_deltas=deltas,
+            baseline=baseline,
+            final=after,
+            response=res,
+        )
         return 0
     finally:
         cli.close(release_manual_motion=True)
@@ -793,7 +1141,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     mt = sub.add_parser("motor-test")
     mt.add_argument("--wheel", choices=("FL", "FR", "RL", "RR", "ALL"), default="FL")
-    mt.add_argument("--duty", type=int, default=20)
+    mt.add_argument("--duty", type=_bench_duty_arg, default=20)
     mt.add_argument("--rpm", type=float, default=None)
     mt.add_argument("--duration-ms", type=int, default=500)
     mt.add_argument("--confirm", action="store_true")

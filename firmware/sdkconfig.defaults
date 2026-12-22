@@ -31,4 +31,6 @@ CONFIG_KARV2_MICROROS_UART_BAUD=460800
 CONFIG_KARV2_WHEEL_STATE_PERIOD_MS=40
 CONFIG_KARV2_IMU_PERIOD_MS=25
 CONFIG_KARV2_STATUS_PERIOD_MS=250
+# Keep disabled until the independent GPIO4 auxiliary-contact circuit is
+# physically installed and continuity/voltage checks are complete.
 CONFIG_KARV2_INHIBIT_GPIO_ENABLED=n
