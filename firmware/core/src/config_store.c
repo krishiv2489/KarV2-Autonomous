@@ -30,7 +30,7 @@ void kv2_config_defaults(Kv2Config *cfg)
     static const float ppr[] = KV2_PROFILE_PPR;
     static const float kp[] = KV2_PROFILE_KP, ki[] = KV2_PROFILE_KI;
     static const float kd[] = KV2_PROFILE_KD, ff[] = KV2_PROFILE_FF;
-    const uint8_t default_invert[KV2_WHEEL_COUNT] = {0u, 1u, 0u, 1u};
+    const uint8_t default_invert[KV2_WHEEL_COUNT] = KV2_PROFILE_MOTOR_INVERT;
     for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
         cfg->encoder_ppr[i] = ppr[i];
         cfg->motor_invert[i] = default_invert[i];

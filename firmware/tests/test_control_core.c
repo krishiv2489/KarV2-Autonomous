@@ -7,6 +7,7 @@
 #include "karv2/control_core.h"
 #include "karv2/pid_controller.h"
 #include "karv2/rpm_estimator.h"
+#include "karv2/wheel_output.h"
 
 static void make_calibrated_cfg(Kv2Config *cfg)
 {
@@ -1088,10 +1089,51 @@ static void test_arm_limits_do_not_fall_back_on_invalid_input(void)
     assert(core.session_max_duty_pct == 35 && core.session_max_rpm == 12);
 }
 
+static void test_wheel_polarity_once(void)
+{
+    /* Independent fixtures in wire order: forward, reverse, left, right. */
+    const int16_t logical[][4] = {
+        {20,20,20,20}, {-20,-20,-20,-20}, {-20,20,-20,20}, {20,-20,20,-20}
+    };
+    const int expected[][4] = {
+        {20,-20,20,-20}, {-20,20,-20,20}, {-20,-20,-20,-20}, {20,20,20,20}
+    };
+    assert(KV2_WHEEL_FL == 0 && KV2_WHEEL_FR == 1 && KV2_WHEEL_RL == 2 && KV2_WHEEL_RR == 3);
+    Kv2Config cfg;
+    make_calibrated_cfg(&cfg);
+    const float zero[4] = {0};
+    int directed;
+    for (int row = 0; row < 4; ++row) {
+        Kv2ControlCore core;
+        kv2_control_init(&core, &cfg, true);
+        Kv2ControlSensorInput in = released_input();
+        assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH,
+                               42, cfg.revision, 35, 0, 0) == KV2_ARM_REJECT_NONE);
+        assert(kv2_control_accept_command(&core, 42, 1, 300, KV2_CMD_BENCH_DUTY,
+                                         KV2_OWNER_MANUAL_BENCH, logical[row], zero, 1));
+        for (int ms = 10; ms <= 60; ms += 10) {
+            in.stamp_us = ms * 1000ULL;
+            kv2_control_tick(&core, &in, ms);
+        }
+        for (int i = 0; i < 4; ++i) {
+            assert(core.applied_duty_pct[i] == logical[row][i]);
+            assert(kv2_bridge_duty(core.applied_duty_pct[i], cfg.motor_invert[i], &directed));
+            assert(directed == expected[row][i]);
+            assert(core.rpm_outputs[i].dir_estimate ==
+                   (logical[row][i] > 0 ? KV2_DIR_FORWARD : KV2_DIR_REVERSE));
+        }
+    }
+    assert(kv2_bridge_duty(0, 1, &directed) && directed == 0);
+    assert(!kv2_bridge_duty(-36, 1, &directed) && directed == 0);
+    assert(!kv2_bridge_duty(36, 0, &directed) && directed == 0);
+    assert(!kv2_bridge_duty(20, 2, &directed) && directed == 0);
+}
+
 int main(void)
 {
     test_config_crc_and_bounds();
     test_rpm_estimator_sparse_and_reset();
+    test_wheel_polarity_once();
     test_arm_watchdog_reversal_and_stop();
     test_closed_loop_pid_and_stall_and_inhibit();
     test_low_speed_rpm_startup_and_sparse_regulation();

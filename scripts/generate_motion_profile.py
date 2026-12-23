@@ -25,6 +25,12 @@ def render():
         f"#define KV2_PROFILE_MARGIN_MS {evidence['pulse_margin_ms']}U",
         f"#define KV2_PROFILE_GROUND_READY {int(p.motion is not None)}",
     ]
+    order = raw["wheels"]["order"]
+    lines.append(f"#define KV2_WHEEL_COUNT {len(order)}")
+    for index, name in enumerate(order):
+        lines.append(f"#define KV2_WHEEL_{name} {index}")
+    lines.append("#define KV2_PROFILE_MOTOR_INVERT {" +
+                 ", ".join(f"{bit}u" for bit in p.motor_invert) + "}")
     for wheel, floor in zip(raw["wheels"]["order"], evidence["startup_duty_pct"]):
         lines.append(f"#define KV2_RPM_STARTUP_DUTY_{wheel}_PCT {floor}")
     for name, values in (("PPR", p.encoder_ppr), ("KP", p.pid_kp), ("KI", p.pid_ki),

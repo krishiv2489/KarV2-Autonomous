@@ -5,10 +5,10 @@
 #include "esp_timer.h"
 
 static const int k_encoder_pins[KV2_WHEEL_COUNT] = {
-    KV2_ENC_FL_GPIO,
-    KV2_ENC_FR_GPIO,
-    KV2_ENC_RL_GPIO,
-    KV2_ENC_RR_GPIO,
+    [KV2_WHEEL_FL] = KV2_ENC_FL_GPIO,
+    [KV2_WHEEL_FR] = KV2_ENC_FR_GPIO,
+    [KV2_WHEEL_RL] = KV2_ENC_RL_GPIO,
+    [KV2_WHEEL_RR] = KV2_ENC_RR_GPIO,
 };
 
 static const float k_accel_scale_m_s2 = 9.80665f / 16384.0f;

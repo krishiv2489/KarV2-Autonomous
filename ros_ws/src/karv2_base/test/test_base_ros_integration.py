@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import math
 import os
 import signal
@@ -97,6 +98,27 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         # Test each boundary independently on the isolated graph. A locally
         # rejected supervisor request must not consume a session identifier.
         seed = base._next_session_seed
+        # Change only the supervisor's expected wiring. Do not alter MCU feedback.
+        profile = base._profile
+        assert base._synced_invert == profile.motor_invert
+        mismatch = tuple(1 - bit for bit in profile.motor_invert)
+        with base._lock:
+            base._profile = replace(profile, motor_invert=mismatch)
+        try:
+            for action, owner in (
+                (SupervisorArm.Request.ACTION_ARM_BENCH_DUTY, WheelCommand.OWNER_MANUAL_BENCH),
+                (SupervisorArm.Request.ACTION_ARM_AUTONOMY_RPM, WheelCommand.OWNER_AUTONOMY),
+            ):
+                rejected = arm_cli.call_async(SupervisorArm.Request(action=action, owner_id=owner))
+                deadline = time.monotonic() + 2
+                while not rejected.done() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                assert rejected.done() and not rejected.result().accepted
+                assert rejected.result().gate_reason == SupervisorStatus.GATE_REASON_CALIBRATION_INCOMPLETE
+                assert base._next_session_seed == seed and rejected.result().session_id == 0
+        finally:
+            with base._lock:
+                base._profile = profile
         for duty, rpm in ((36, 12.0), (100, 12.0), (35, 13.0)):
             invalid = SupervisorArm.Request(
                 action=SupervisorArm.Request.ACTION_ARM_BENCH_DUTY,

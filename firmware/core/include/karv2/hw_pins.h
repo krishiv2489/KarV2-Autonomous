@@ -2,11 +2,7 @@
 
 #include <stdint.h>
 
-#define KV2_WHEEL_COUNT 4
-#define KV2_WHEEL_FL 0
-#define KV2_WHEEL_FR 1
-#define KV2_WHEEL_RL 2
-#define KV2_WHEEL_RR 3
+#include "karv2/motion_profile.h"
 
 /* Verified KarV2 GPIO contract (preserve from tested M1 baseline). */
 #define KV2_ENABLE_GPIO 23
@@ -61,8 +57,6 @@
 #define KV2_HARD_MAX_TEST_DURATION_MS 5000U
 #define KV2_HARD_DUTY_SLEW_PCT_PER_TICK 4
 #define KV2_HARD_RPM_SLEW_PER_TICK 5.0f
-
-#include "karv2/motion_profile.h"
 
 /* At 10 RPM and approximately 20 PPR, one encoder pulse takes about 302 ms.
  * Add a bounded startup/phase margin from the first nonzero duty, while

@@ -7,13 +7,8 @@ import threading
 from dataclasses import dataclass, field
 
 
-WHEEL_ORDER: tuple[str, ...] = ("FL", "FR", "RL", "RR")
-WHEEL_JOINT_NAMES: tuple[str, ...] = (
-    "front_left_wheel_joint",
-    "front_right_wheel_joint",
-    "rear_left_wheel_joint",
-    "rear_right_wheel_joint",
-)
+from .wheels import FL, FR, RL, RR, WHEEL_JOINT_NAMES, WHEEL_ORDER, by_side, side_means
+
 UNOBSERVED_VARIANCE = 1e6
 
 # Align with karv2_interfaces/msg/WheelState.msg
@@ -95,7 +90,7 @@ def twist_to_wheel_rpm(
         scale = max_rpm / peak
         rpm_left *= scale
         rpm_right *= scale
-    return (rpm_left, rpm_right, rpm_left, rpm_right)
+    return by_side(rpm_left, rpm_right)
 
 
 def wheel_rpm_to_twist(
@@ -105,12 +100,9 @@ def wheel_rpm_to_twist(
     effective_track_width_m: float,
 ) -> tuple[float, float]:
     circ = math.pi * wheel_diameter_m
-    v_fl = (rpms[0] / 60.0) * circ
-    v_fr = (rpms[1] / 60.0) * circ
-    v_rl = (rpms[2] / 60.0) * circ
-    v_rr = (rpms[3] / 60.0) * circ
-    v_left = 0.5 * (v_fl + v_rl)
-    v_right = 0.5 * (v_fr + v_rr)
+    left, right = side_means(rpms)
+    v_left = left * circ / 60
+    v_right = right * circ / 60
     vx = 0.5 * (v_left + v_right)
     wz = (v_right - v_left) / effective_track_width_m
     return (vx, wz)
@@ -375,8 +367,7 @@ class SkidSteerOdometry:
         for idx in range(4):
             self.wheel_angles_rad[idx] += d_angles[idx]
 
-        ds_left = 0.5 * (ds_wheels[0] + ds_wheels[2])
-        ds_right = 0.5 * (ds_wheels[1] + ds_wheels[3])
+        ds_left, ds_right = side_means(ds_wheels)
         ds_center = 0.5 * (ds_left + ds_right)
         d_yaw = (ds_right - ds_left) / self.effective_track_width_m
 
@@ -389,8 +380,8 @@ class SkidSteerOdometry:
         vyaw = d_yaw / dt_s
         v_wheels = tuple(a / dt_s for a in d_angles)
 
-        left_dis = abs(ds_wheels[0] - ds_wheels[2]) / dt_s
-        right_dis = abs(ds_wheels[1] - ds_wheels[3]) / dt_s
+        left_dis = abs(ds_wheels[FL] - ds_wheels[RL]) / dt_s
+        right_dis = abs(ds_wheels[FR] - ds_wheels[RR]) / dt_s
         side_dis = max(left_dis, right_dis)
         imu_yaw_err = abs(vyaw - imu_gz_rad_s) if (imu_gz_rad_s is not None and math.isfinite(imu_gz_rad_s)) else 0.0
         slip = (side_dis > self.max_side_disagreement_mps) or (imu_yaw_err > 0.65)
@@ -520,3 +511,12 @@ def evaluate_supervisor_gate(
     if not cmd_fresh:
         return GateEvaluation(False, GATE_REASON_CMD_TIMEOUT, must_stop=False)
     return GateEvaluation(True, GATE_REASON_OK, must_stop=False)
+
+
+def simulated_feedback(target: float, actual: float) -> tuple[int, float]:
+    """Hide simulator ground truth if coasting or still reversing."""
+    if actual == 0:
+        return DIR_ZERO, 0.0
+    if target * actual <= 0:
+        return DIR_UNKNOWN, math.nan
+    return (DIR_FORWARD if target > 0 else DIR_REVERSE), actual

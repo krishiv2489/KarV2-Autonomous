@@ -15,6 +15,7 @@ from sensor_msgs.msg import LaserScan
 from .arm_policy import arm_limits
 from .config_loader import node_profile
 from .motion_limits import supports_session
+from .kinematics import simulated_feedback, wheel_rpm_to_twist
 from karv2_interfaces.msg import ImuRaw, McuStatus, WheelCommand, WheelState
 from karv2_interfaces.srv import McuArm, McuConfig, McuStop, McuWheelTest
 
@@ -81,7 +82,7 @@ class KarV2SimMcuNode(Node):
         self._actual_rpm = [0.0, 0.0, 0.0, 0.0]
         self._counts_float = [0.0, 0.0, 0.0, 0.0]
         self._encoder_count = [0, 0, 0, 0]
-        self._invert = [0, 1, 0, 1]
+        self._invert = list(p.motor_invert)
         self._pid_kp = [0.35, 0.35, 0.35, 0.35]
         self._pid_ki = [0.80, 0.80, 0.80, 0.80]
         self._pid_kd = [0.0, 0.0, 0.0, 0.0]
@@ -181,6 +182,7 @@ class KarV2SimMcuNode(Node):
                           and 50 <= req.watchdog_ms <= p.watchdog_ms
                           and p.reversal_deadtime_ms <= req.reversal_deadtime_ms <= 1000
                           and req.stall_timeout_ms == p.stall_timeout_ms
+                          and all(bit in (0, 1) for bit in req.motor_invert)
                           and tuple(req.encoder_ppr) == p.encoder_ppr):
                     res.accepted = False
                     res.reject_reason = McuConfig.Response.REJECT_INVALID_RANGE
@@ -284,11 +286,8 @@ class KarV2SimMcuNode(Node):
                 self._counts_float[i] += rev_inc * self._ppr[i]
                 self._encoder_count[i] = int(self._counts_float[i])
 
-            circ = math.pi * self._wheel_d
-            v_left = 0.5 * ((self._actual_rpm[0] + self._actual_rpm[2]) / 60.0) * circ
-            v_right = 0.5 * ((self._actual_rpm[1] + self._actual_rpm[3]) / 60.0) * circ
-            vx = 0.5 * (v_left + v_right)
-            wz = (v_right - v_left) / self._track
+            vx, wz = wheel_rpm_to_twist(tuple(self._actual_rpm), wheel_diameter_m=self._wheel_d,
+                                        effective_track_width_m=self._track)
             yaw_mid = self._yaw + 0.5 * wz * dt
             self._x += vx * math.cos(yaw_mid) * dt
             self._y += vx * math.sin(yaw_mid) * dt
@@ -306,20 +305,15 @@ class KarV2SimMcuNode(Node):
             ws.fault_flags = 0
             ws.encoder_valid = [1, 1, 1, 1]
             ws.encoder_count = list(self._encoder_count)
-            dirs = []
-            for r in self._actual_rpm:
-                if r > 0.1:
-                    dirs.append(WheelState.DIR_FORWARD)
-                elif r < -0.1:
-                    dirs.append(WheelState.DIR_REVERSE)
-                else:
-                    dirs.append(WheelState.DIR_ZERO)
-            ws.dir_estimate = dirs
-            ws.rpm_valid = [1, 1, 1, 1]
+            feedback = [simulated_feedback(t, r) for t, r in zip(self._target_rpm, self._actual_rpm)]
+            ws.dir_estimate = [direction for direction, _ in feedback]
+            ws.rpm_valid = [int(math.isfinite(r)) for _, r in feedback]
             ws.pulse_hz = [abs(r) / 60.0 * p for r, p in zip(self._actual_rpm, self._ppr)]
-            ws.measured_rpm = list(self._actual_rpm)
+            ws.measured_rpm = [r for _, r in feedback]
             ws.target_rpm = list(self._target_rpm)
-            duties = [int(round((r / max(1.0, self._max_rpm)) * self._max_duty)) for r in self._actual_rpm]
+            duties = [round(r / self._max_rpm * self._max_duty) for r in self._target_rpm]
+            if self._state == WheelState.STATE_ACTIVE_DUTY:
+                duties = [round(r / self._max_rpm * 100) for r in self._target_rpm]
             ws.requested_duty_pct = duties
             ws.applied_duty_pct = duties
             ws.cmd_age_ms = max(0, min(65535, now_ms - self._last_cmd_ms))
