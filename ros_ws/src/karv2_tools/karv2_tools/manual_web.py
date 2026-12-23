@@ -105,7 +105,7 @@ class ManualDriveAuthority:
         command_timeout_s: float = 0.45,
         start_watchdog: bool = True,
     ) -> None:
-        if not 1 <= int(max_duty_pct) <= 60:
+        if not 1 <= int(max_duty_pct) <= 35:
             raise ValueError("max_duty_pct must be within the validated manual profile range")
         if not math.isfinite(float(max_linear_vel_mps)) or float(max_linear_vel_mps) <= 0.0:
             raise ValueError("max_linear_vel_mps must be positive and finite")
@@ -256,15 +256,9 @@ class ManualDriveAuthority:
             )
         if not bool(getattr(status, "motor_output_ready", False)):
             raise ManualWebError("mcu_not_ready", "MCU motor output is not ready", HTTPStatus.CONFLICT)
-        if int(getattr(status, "physical_inhibit", int(WheelState.INHIBIT_UNKNOWN))) == int(WheelState.INHIBIT_ASSERTED_STOP):
-            raise ManualWebError(
-                "physical_inhibit_blocked",
-                "Bench demonstration blocked: physical inhibit is ASSERTED_STOP",
-                HTTPStatus.CONFLICT,
-            )
-        # UNKNOWN is intentionally permitted only here because this route is a
-        # finite lifted-wheel service path and the operator separately confirms
-        # the independent cutoff.  The status/UI still reports UNKNOWN.
+        blocker = self._inhibit_blocker(int(getattr(status, "physical_inhibit", WheelState.INHIBIT_UNKNOWN)))
+        if blocker:
+            raise ManualWebError("physical_inhibit_blocked", blocker, HTTPStatus.CONFLICT)
         return status, snapshot
 
     @staticmethod
@@ -408,7 +402,7 @@ class ManualDriveAuthority:
                     "allowed_durations_ms": list(BENCH_DURATIONS_MS),
                     "physical_inhibit_note": (
                         "Operator acknowledgement is not GPIO4 telemetry; UNKNOWN remains UNKNOWN and "
-                        "does not authorize ground driving."
+                        "blocks all motion."
                     ),
                 },
                 "limits": {
@@ -422,6 +416,8 @@ class ManualDriveAuthority:
         with self._lock:
             self._claim_or_require_owner_locked(client_id)
             self._last_heartbeat = self._clock()
+            if self._bench_active:
+                self._ros.refresh_wheel_test()
             return self.status(client_id)
 
     def bench_authorize(self, client_id: str, lifted_chassis: Any, cutoff_verified: Any) -> dict[str, Any]:
@@ -502,8 +498,9 @@ class ManualDriveAuthority:
             duty_pct = 0
             target_rpm = 0.0
             if mode_name == "DUTY":
-                if not requested_value.is_integer() or requested_value < -100.0 or requested_value > 100.0:
-                    raise ManualWebError("invalid_duty", "duty value must be an integer between -100 and 100", HTTPStatus.BAD_REQUEST)
+                cap = min(self.max_duty_pct, int(getattr(status, "max_duty_pct", 0)))
+                if cap < 1 or not requested_value.is_integer() or abs(requested_value) > cap:
+                    raise ManualWebError("invalid_duty", f"duty must be an integer within ±{cap}%", HTTPStatus.BAD_REQUEST)
                 duty_pct = int(requested_value)
             else:
                 max_rpm = float(getattr(status, "max_rpm", BENCH_DEFAULT_MAX_RPM))
@@ -528,6 +525,7 @@ class ManualDriveAuthority:
                 target_rpm=target_rpm,
                 duration_ms=duration,
                 cancel=False,
+                external_heartbeat=True,
             )
             if response is None:
                 self._stop_latched_locked("bench motor-test service timed out", bench_completion="SERVICE_TIMEOUT")
@@ -1043,7 +1041,7 @@ def main(args: list[str] | None = None) -> int:
     print(f"KarV2 manual web: http://{display_host}:{parsed.port}")
     print("Ground path: SupervisorArm(MANUAL_BENCH) -> /karv2/cmd_vel_manual -> karv2_base -> MCU")
     print("Bench path: acknowledged lifted-chassis request -> /karv2/mcu/wheel_test (finite only)")
-    print("Safety: hold-to-run, command timeout, browser heartbeat timeout, STOP latch; GPIO4 UNKNOWN blocks ground driving")
+    print("Safety: hold-to-run, command timeout, browser heartbeat timeout, STOP latch; GPIO4 UNKNOWN blocks all motion")
     try:
         server.serve_forever(poll_interval=0.20)
     except KeyboardInterrupt:

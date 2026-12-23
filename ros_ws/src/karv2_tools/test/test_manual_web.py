@@ -34,6 +34,7 @@ class FakeRosClient:
             mcu_stamp_us=1000,
             last_cmd_age_ms=0,
             max_rpm=75.0,
+            max_duty_pct=35,
             wheel_test_active=False,
             wheel_test_last_result=0,
         )
@@ -76,6 +77,11 @@ class FakeRosClient:
         self.status.state = 4
         self.status.wheel_test_active = False
         return {"mcu_stop": True, "supervisor_stop": True}
+
+    renewals = 0
+
+    def refresh_wheel_test(self):
+        self.renewals += 1
 
     def wheel_test(self, **kwargs: object) -> SimpleNamespace:
         self.bench_calls.append(dict(kwargs))
@@ -205,21 +211,36 @@ def test_bench_requires_lifted_chassis_and_cutoff_acknowledgements() -> None:
     assert fake.bench_calls == []
 
 
-def test_bench_all_duty_uses_finite_service_and_preserves_unknown_feedback() -> None:
-    clock = FakeClock()
-    fake = FakeRosClient(physical_inhibit=0)
-    authority = _authority(fake, clock)
+@pytest.mark.parametrize("feedback", [0, 1])
+def test_bench_rejects_missing_or_asserted_feedback(feedback):
+    fake = FakeRosClient(physical_inhibit=feedback)
+    authority = _authority(fake, FakeClock())
+    with pytest.raises(ManualWebError, match="inhibit"):
+        authority.bench_authorize("browser-a", True, True)
+    assert not fake.bench_calls
 
-    authorized = authority.bench_authorize("browser-a", True, True)
-    assert authorized["accepted"] is True
-    assert authorized["status"]["physical_inhibit"]["name"] == "UNKNOWN"
-    started = authority.bench_start("browser-a", "ALL", "DUTY", 40, 500)
+
+def test_bench_duty_respects_lower_cap_and_only_owner_renews():
+    fake = FakeRosClient()
+    fake.status.max_duty_pct = 25
+    authority = _authority(fake, FakeClock())
+    authority.bench_authorize("browser-a", True, True)
+    for bad in (26, -26, 100):
+        with pytest.raises(ManualWebError, match="duty"):
+            authority.bench_start("browser-a", "ALL", "DUTY", bad, 500)
+    started = authority.bench_start("browser-a", "ALL", "DUTY", 25, 500)
+    with pytest.raises(ManualWebError, match="another browser"):
+        authority.heartbeat("browser-b")
+    assert fake.renewals == 0
+    authority.heartbeat("browser-a")
+    assert fake.renewals == 1
     assert started["service_accepted"] is True
     assert started["completion_result"] == "WAITING_FOR_COMPLETION"
     assert fake.bench_calls[-1] == {
         "wheel_mask": 15,
         "mode": McuWheelTest.Request.TEST_MODE_DUTY,
-        "duty_pct": 40,
+        "duty_pct": 25,
+        "external_heartbeat": True,
         "target_rpm": 0.0,
         "duration_ms": 500,
         "cancel": False,
@@ -230,7 +251,7 @@ def test_bench_all_duty_uses_finite_service_and_preserves_unknown_feedback() -> 
     assert cancelled["completion_result"] == "CANCELLED"
     assert fake.bench_calls[-1]["cancel"] is True
     assert fake.stop_calls == 0
-    assert authority.status("browser-a")["physical_inhibit"]["name"] == "UNKNOWN"
+    assert authority.status("browser-a")["physical_inhibit"]["name"] == "RELEASED_RUN"
 
 
 def test_bench_rpm_validation_and_completion_are_distinct_from_acceptance() -> None:

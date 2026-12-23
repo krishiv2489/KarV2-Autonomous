@@ -143,12 +143,14 @@ def test_cli_parser_clear_invert_and_pid_options() -> None:
     assert ns_diag.command == "diagnostics"
     assert ns_diag.duration_s == 2.0 and ns_diag.require_scan is True and ns_diag.json is True
 
-    ns_test = parser.parse_args(["motor-test", "--wheel", "ALL", "--duty", "100"])
-    assert ns_test.wheel == "ALL" and ns_test.duty == 100
-    ns_reverse_test = parser.parse_args(["motor-test", "--wheel", "RR", "--duty", "-90"])
-    assert ns_reverse_test.duty == -90
+    ns_test = parser.parse_args(["motor-test", "--wheel", "ALL", "--duty", "35"])
+    assert ns_test.wheel == "ALL" and ns_test.duty == 35
+    ns_reverse_test = parser.parse_args(["motor-test", "--wheel", "RR", "--duty", "-35"])
+    assert ns_reverse_test.duty == -35
     with pytest.raises(SystemExit):
-        parser.parse_args(["motor-test", "--duty", "101"])
+        parser.parse_args(["motor-test", "--duty", "36"])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["motor-test", "--duty", "-36"])
 
 
 def test_mcu_config_sync_requires_matching_readback() -> None:
@@ -163,7 +165,7 @@ def test_mcu_config_sync_requires_matching_readback() -> None:
     response.motor_invert = list(raw["wheels"]["motor_invert"]["value"])
     for field in ("pid_kp", "pid_ki", "pid_kd", "pid_ff"):
         setattr(response, field, list(raw["wheels"][field]["value"]))
-    for field in ("max_duty_pct", "watchdog_ms", "reversal_deadtime_ms", "stall_timeout_ms", "stall_min_delta_counts"):
+    for field in ("max_duty_pct", "watchdog_ms", "reversal_deadtime_ms", "stall_timeout_ms"):
         setattr(response, field, raw["mcu"][field]["value"])
     response.max_rpm = raw["mcu"]["max_rpm"]["value"]
 
@@ -254,6 +256,8 @@ def test_motor_test_consecutive_runs_use_fresh_baselines_and_report_deltas(monke
             msg.mcu_stamp_us = stamp
             msg.state = state
             msg.fault_flags = 0
+            msg.physical_inhibit = WheelState.INHIBIT_RELEASED_RUN
+            msg.max_duty_pct = 35
             msg.wheel_test_active = active
             msg.wheel_test_last_result = result
             return msg
@@ -375,3 +379,45 @@ def test_motor_test_encoder_delta_handles_one_signed_int64_wrap() -> None:
 
     assert _encoder_counter_delta((1 << 63) - 2, -(1 << 63) + 3) == 5
     assert _encoder_counter_delta(-(1 << 63) + 2, (1 << 63) - 3) == -5
+
+
+@pytest.mark.parametrize("external", [True, False])
+def test_wheel_test_renewal_is_bounded_and_owner_specific(monkeypatch, external):
+    import threading
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+    from karv2_tools import ros_client
+
+    client = object.__new__(ros_client.KarV2RosClient)
+    client._lock = threading.Lock()
+    client._test_lock = threading.Lock()
+    client._req_seq = 0
+    calls = []
+    clock = [10.0]
+    monkeypatch.setattr(ros_client.time, "monotonic", lambda: clock[0])
+
+    def start(_cli, req, timeout_s):
+        calls.append(req)
+        return SimpleNamespace(accepted=True, request_id=req.request_id)
+
+    def renew(req):
+        calls.append(req)
+        future = Future()
+        future.set_result(SimpleNamespace(accepted=True))
+        return future
+
+    client._mcu_test_cli = SimpleNamespace(call_async=renew)
+    client._call = start
+    client.wheel_test(wheel_mask=1, mode=1, duty_pct=10, target_rpm=0.0,
+                      duration_ms=500, external_heartbeat=external)
+    assert calls[0].session_id and calls[0].keepalive_seq == 0
+    client.refresh_wheel_test(external=not external)
+    assert len(calls) == 1
+    for _ in range(2):
+        clock[0] += 0.075
+        client.refresh_wheel_test(external=external)
+    assert [req.keepalive_seq for req in calls] == [0, 1, 2]
+    assert all(req.session_id == calls[0].session_id for req in calls)
+    clock[0] = 10.5
+    client.refresh_wheel_test(external=external)
+    assert len(calls) == 3

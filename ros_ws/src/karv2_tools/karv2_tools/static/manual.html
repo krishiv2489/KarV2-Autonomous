@@ -149,8 +149,8 @@
       <label>Mode
         <select id="bench-mode"><option value="DUTY">Duty (%)</option><option value="RPM">RPM</option></select>
       </label>
-      <label><span id="bench-value-label">Duty value (-100…100)</span>
-        <input id="bench-value" type="number" min="-100" max="100" step="1" value="20">
+      <label><span id="bench-value-label">Duty value (-35…35)</span>
+        <input id="bench-value" type="number" min="-35" max="35" step="1" value="20">
       </label>
       <label>Fixed duration
         <select id="bench-duration"><option value="250">250 ms</option><option value="500" selected>500 ms</option><option value="1000">1000 ms</option><option value="2000">2000 ms</option><option value="5000">5000 ms</option></select>
@@ -219,11 +219,11 @@
       benchValue.step = '0.1';
       if (Math.abs(Number(benchValue.value)) > 75 || Math.abs(Number(benchValue.value)) < 1) benchValue.value = '12';
     } else {
-      benchValueLabel.textContent = 'Duty value (-100…100)';
-      benchValue.min = '-100';
-      benchValue.max = '100';
+      benchValueLabel.textContent = 'Duty value (-35…35)';
+      benchValue.min = '-35';
+      benchValue.max = '35';
       benchValue.step = '1';
-      if (Number(benchValue.value) < -100 || Number(benchValue.value) > 100) benchValue.value = '20';
+      if (Number(benchValue.value) < -35 || Number(benchValue.value) > 35) benchValue.value = '20';
     }
   }
   benchMode.addEventListener('change', updateBenchMode);
@@ -248,8 +248,8 @@
     armButton.textContent = armed ? 'MANUAL ENABLED' : 'ENABLE MANUAL';
     armButton.disabled = armed || benchAuthorized || benchActive;
     document.querySelectorAll('.drive[data-direction]').forEach((button) => { button.disabled = benchAuthorized || benchActive; });
-    benchAuthorizeButton.disabled = armed || benchActive || benchAuthorized;
-    benchStartButton.disabled = !benchAuthorized || benchActive;
+    benchAuthorizeButton.disabled = !inhibit.verified_released || armed || benchActive || benchAuthorized;
+    benchStartButton.disabled = !inhibit.verified_released || !benchAuthorized || benchActive;
     benchCancelButton.disabled = !benchActive;
     const resultName = bench.completion_result || 'IDLE';
     const request = bench.request;
@@ -422,7 +422,8 @@
 
   refresh();
   setInterval(refresh, 500);
-  setInterval(heartbeat, 400);
+  setInterval(() => { if (!benchActive) heartbeat(); }, 400);
+  setInterval(() => { if (benchActive) heartbeat(); }, 75);
 })();
 </script>
 </body>
