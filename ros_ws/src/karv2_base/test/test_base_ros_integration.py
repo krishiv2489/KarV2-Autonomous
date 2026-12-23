@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import math
+import os
+import subprocess
+import sys
 import threading
 import time
 
+import pytest
 import rclpy
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
@@ -16,14 +20,14 @@ from sensor_msgs.msg import Imu, JointState, LaserScan
 from std_srvs.srv import Trigger
 
 from karv2_base.base_supervisor_node import KarV2BaseSupervisorNode
-from karv2_base.sim_mcu_node import KarV2SimMcuNode
 from karv2_interfaces.msg import SupervisorStatus, WheelCommand, WheelState
 from karv2_interfaces.srv import SupervisorArm
 
 
 def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
+    if os.environ.get("ROS_DOMAIN_ID") != "94" or os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") != "LOCALHOST":
+        pytest.skip("Requires the isolated localhost simulation domain")
     rclpy.init()
-    sim = KarV2SimMcuNode()
     base = KarV2BaseSupervisorNode(
         parameter_overrides=[
             rclpy.parameter.Parameter("sim_mode", rclpy.Parameter.Type.BOOL, True),
@@ -51,15 +55,19 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
     stop_cli = observer.create_client(Trigger, "/karv2/supervisor/stop")
 
     executor = MultiThreadedExecutor(num_threads=4)
-    for n in (sim, base, observer):
+    for n in (base, observer):
         executor.add_node(n)
 
     spin_thread = threading.Thread(target=executor.spin, daemon=True)
+    # Keep the scan and encoder timers independent of supervisor service
+    # callbacks. The child inherits this test's localhost-only domain.
+    sim = subprocess.Popen([sys.executable, "-c", "from karv2_base.sim_mcu_node import main; main()"])
     spin_thread.start()
 
     try:
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
+            assert sim.poll() is None, "SimMCU exited during discovery"
             if len(imus) >= 3 and len(odoms) >= 3 and len(joints) >= 3 and len(scans) >= 2 and len(sup_msgs) >= 2:
                 if base._synced_config_rev is not None:
                     break
@@ -157,9 +165,15 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         assert sup_msgs[-1].mcu_state == WheelState.STATE_STOP_LATCHED
         assert math.isclose(sup_msgs[-1].actual_vx_mps, 0.0, abs_tol=0.03)
     finally:
+        sim.terminate()
+        try:
+            sim.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            sim.kill()
+            sim.wait()
         executor.shutdown()
         spin_thread.join(timeout=2.0)
-        for n in (observer, base, sim):
+        for n in (observer, base):
             n.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
