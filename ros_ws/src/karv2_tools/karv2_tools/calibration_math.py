@@ -259,11 +259,11 @@ def stationary_capture(imus, wheels, duration):
             raise ValueError("Wheel and IMU intervals differ")
     for w in wheels:
         if (w.state != w.STATE_DISARMED or w.session_id or any(w.applied_duty_pct) or
-                not all(w.encoder_valid) or w.encoder_count != wheels[0].encoder_count):
+                not all(w.encoder_valid) or tuple(w.encoder_count) != tuple(wheels[0].encoder_count)):
             raise ValueError("Wheel motion, active session or missing encoder data")
     for m in imus:
         if (not m.valid or m.imu_identity != identity or not m.publish_stamp_us or
                 m.publish_stamp_us < m.mcu_stamp_us):
             raise ValueError("Invalid IMU, simulation or missing timing evidence")
-    return compute_imu_calibration([tuple(m.gyro_rad_s) for m in imus],
-                                   [tuple(m.accel_m_s2) for m in imus])
+    return compute_imu_calibration([tuple(map(float, m.gyro_rad_s)) for m in imus],
+                                   [tuple(map(float, m.accel_m_s2)) for m in imus])
