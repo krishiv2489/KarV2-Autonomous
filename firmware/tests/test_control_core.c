@@ -892,6 +892,38 @@ static void test_finite_boundaries(void)
     }
 }
 
+static void test_lease_expiry_in_every_motion_mode(void)
+{
+    Kv2Config cfg;
+    make_low_speed_cfg(&cfg);
+    for (int mode = 0; mode < 4; ++mode) {
+        Kv2ControlCore core;
+        kv2_control_init(&core, &cfg, true);
+        Kv2ControlSensorInput in = released_input();
+        const bool rpm = mode & 1;
+        const bool finite = mode >= 2;
+        if (finite) {
+            assert(kv2_control_wheel_test(&core, 1, rpm ? KV2_TEST_MODE_RPM : KV2_TEST_MODE_DUTY,
+                                          35, 12, 2000, 42, false, 0) == KV2_TEST_REJECT_NONE);
+        } else {
+            const int16_t duty[4] = {35, 0, 0, 0};
+            const float targets[4] = {12, 0, 0, 0};
+            const uint8_t owner = rpm ? KV2_OWNER_AUTONOMY : KV2_OWNER_MANUAL_BENCH;
+            assert(kv2_control_arm(&core, rpm ? KV2_ARM_AUTONOMY_RPM : KV2_ARM_BENCH_DUTY,
+                                   owner, 42, cfg.revision, 35, 75, 0) == KV2_ARM_REJECT_NONE);
+            assert(kv2_control_accept_command(&core, 42, 1, 5000,
+                    rpm ? KV2_CMD_VELOCITY_RPM : KV2_CMD_BENCH_DUTY, owner, duty, targets, 0));
+        }
+        for (int t = 10; t <= 300; ++t) {
+            in.stamp_us = 1000ULL * t;
+            kv2_control_tick(&core, &in, t);
+            if (t < 300) assert(core.applied_duty_pct[0] > 0 && core.applied_duty_pct[0] <= 35);
+        }
+        assert(core.state == KV2_STATE_FAULT && core.fault_flags == KV2_FAULT_WATCHDOG);
+        assert(kv2_control_all_zero_applied(&core));
+    }
+}
+
 static void test_all_output_paths(void)
 {
     Kv2Config cfg;
@@ -1024,6 +1056,7 @@ int main(void)
     test_motion_bounds();
     test_first_pulse_only();
     test_finite_boundaries();
+    test_lease_expiry_in_every_motion_mode();
     test_all_output_paths();
     test_noncounting_encoder_in_manual_and_finite_duty();
     test_arm_limits_do_not_fall_back_on_invalid_input();
