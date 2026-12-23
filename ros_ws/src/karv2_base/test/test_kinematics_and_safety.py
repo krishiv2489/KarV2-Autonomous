@@ -43,7 +43,7 @@ def test_canonical_robot_and_draft_mission_profiles() -> None:
     raw, summary = load_and_validate_robot_profile(robot_yaml)
     assert summary.revision >= 1
     assert summary.ppr_calibrated is False
-    assert summary.watchdog_ms <= 350
+    assert summary.watchdog_ms <= 300
     assert summary.reversal_deadtime_ms >= 80
     assert "wheels.encoder_ppr" in summary.provisional_fields
 
@@ -238,3 +238,16 @@ def test_imu_clock_and_supervisor_gate() -> None:
     assert not g_manual_unknown.allowed
     assert g_manual_unknown.gate_reason == GATE_REASON_PHYSICAL_INHIBIT_UNKNOWN
     assert g_manual_unknown.must_stop
+
+@pytest.mark.parametrize("key,value", [
+    ("watchdog_ms", 301), ("max_duty_pct", 36),
+    ("reversal_deadtime_ms", 79), ("stall_timeout_ms", 601),
+])
+def test_editable_metadata_cannot_relax_motion_limits(tmp_path, key, value):
+    import yaml
+    raw, _ = load_and_validate_robot_profile(REPO_ROOT / "config" / "robot_profile.yaml")
+    raw["mcu"][key].update(value=value, min=0, max=5000)
+    path = tmp_path / "unsafe.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ProfileValidationError, match=key):
+        load_and_validate_robot_profile(path)

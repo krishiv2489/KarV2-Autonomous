@@ -75,7 +75,7 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         arm_req = SupervisorArm.Request(
             action=SupervisorArm.Request.ACTION_ARM_AUTONOMY_RPM,
             owner_id=WheelCommand.OWNER_AUTONOMY,
-            max_duty_pct=45,
+            max_duty_pct=35,
             max_rpm=90.0,
         )
         fut = arm_cli.call_async(arm_req)

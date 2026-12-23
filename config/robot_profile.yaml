@@ -23,8 +23,8 @@ mcu:
     value: 300
     units: "ms"
     min: 100
-    max: 350
-    origin: "measured"            # Historical safe baseline <= 350 ms
+    max: 300
+    origin: "measured"            # S1 watchdog ceiling
     apply_condition: "disarmed_restart_not_required"
   reversal_deadtime_ms:
     value: 80
@@ -37,21 +37,14 @@ mcu:
     value: 600
     units: "ms"
     min: 200
-    max: 2000
-    origin: "provisional"
-    apply_condition: "disarmed_restart_not_required"
-  stall_min_delta_counts:
-    value: 2
-    units: "counts"
-    min: 1
-    max: 100
+    max: 600
     origin: "provisional"
     apply_condition: "disarmed_restart_not_required"
   max_duty_pct:
     value: 35
     units: "percent"
     min: 5
-    max: 60                         # Hard safety cap; never unrestricted 100% by default
+    max: 35  # Temporary ceiling pending fuse and E-stop verification
     origin: "provisional"
     apply_condition: "disarmed_restart_not_required"
   max_rpm:

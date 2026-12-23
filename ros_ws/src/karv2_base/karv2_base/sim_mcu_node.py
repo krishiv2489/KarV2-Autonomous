@@ -71,7 +71,9 @@ class KarV2SimMcuNode(Node):
         self._last_seq = 0
         self._last_cmd_ms = 0
         self._watchdog_ms = 300
-        self._max_duty = 45
+        self._max_duty = 35
+        self._deadtime_ms = 80
+        self._stall_ms = 600
         self._max_rpm = 90.0
         self._target_rpm = [0.0, 0.0, 0.0, 0.0]
         self._actual_rpm = [0.0, 0.0, 0.0, 0.0]
@@ -117,11 +119,15 @@ class KarV2SimMcuNode(Node):
             elif req.expected_config_rev != self._config_rev:
                 res.accepted = False
                 res.reject_reason = McuArm.Response.REJECT_CONFIG_REV_MISMATCH
+            elif not 0 <= req.max_duty_pct <= self._max_duty:
+                res.accepted = False
+                res.reject_reason = McuArm.Response.REJECT_INVALID_LIMITS
             elif req.mode == McuArm.Request.MODE_ARM_AUTONOMY_RPM and any(p < 1.0 for p in self._ppr):
                 res.accepted = False
                 res.reject_reason = McuArm.Response.REJECT_PPR_UNCALIBRATED
             else:
                 self._state = WheelState.STATE_ARMED_IDLE
+                self._session_duty = req.max_duty_pct or self._max_duty
                 self._owner = int(req.owner_id)
                 self._session_id = int(req.session_id)
                 self._last_seq = 0
@@ -164,7 +170,13 @@ class KarV2SimMcuNode(Node):
                 elif req.expected_config_rev != self._config_rev:
                     res.accepted = False
                     res.reject_reason = McuConfig.Response.REJECT_REV_CONFLICT
+                elif not (1 <= req.max_duty_pct <= 35 and 50 <= req.watchdog_ms <= 300
+                          and 80 <= req.reversal_deadtime_ms <= 1000 and 150 <= req.stall_timeout_ms <= 600):
+                    res.accepted = False
+                    res.reject_reason = McuConfig.Response.REJECT_INVALID_RANGE
                 else:
+                    self._deadtime_ms = req.reversal_deadtime_ms
+                    self._stall_ms = req.stall_timeout_ms
                     self._config_rev += 1
                     self._config_gen += 1
                     self._ppr = [float(x) for x in req.encoder_ppr]
@@ -194,9 +206,8 @@ class KarV2SimMcuNode(Node):
             res.max_duty_pct = self._max_duty
             res.max_rpm = self._max_rpm
             res.watchdog_ms = self._watchdog_ms
-            res.reversal_deadtime_ms = 80
-            res.stall_timeout_ms = 600
-            res.stall_min_delta_counts = 2
+            res.reversal_deadtime_ms = self._deadtime_ms
+            res.stall_timeout_ms = self._stall_ms
         return res
 
     def _on_wheel_test(self, req: McuWheelTest.Request, res: McuWheelTest.Response) -> McuWheelTest.Response:
@@ -216,6 +227,8 @@ class KarV2SimMcuNode(Node):
             if self._state not in {WheelState.STATE_ARMED_IDLE, WheelState.STATE_ACTIVE_DUTY, WheelState.STATE_ACTIVE_RPM}:
                 return
             if msg.session_id != self._session_id or msg.seq <= self._last_seq:
+                return
+            if msg.mode == WheelCommand.MODE_BENCH_DUTY and any(abs(d) > self._session_duty for d in msg.duty_pct):
                 return
             self._last_seq = int(msg.seq)
             self._last_cmd_ms = int(self._now_us() // 1000)
@@ -323,7 +336,7 @@ class KarV2SimMcuNode(Node):
             st.owner_id = self._owner
             st.session_id = self._session_id
             st.watchdog_ms = self._watchdog_ms
-            st.reversal_deadtime_ms = 80
+            st.reversal_deadtime_ms = self._deadtime_ms
             st.max_duty_pct = self._max_duty
             st.max_rpm = self._max_rpm
             st.physical_inhibit = WheelState.INHIBIT_UNKNOWN
