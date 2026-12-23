@@ -21,7 +21,7 @@ from std_srvs.srv import Trigger
 
 from karv2_base.base_supervisor_node import KarV2BaseSupervisorNode
 from karv2_interfaces.msg import SupervisorStatus, WheelCommand, WheelState
-from karv2_interfaces.srv import SupervisorArm
+from karv2_interfaces.srv import McuArm, SupervisorArm
 
 
 def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
@@ -51,6 +51,7 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
     observer.create_subscription(SupervisorStatus, "/karv2/supervisor/status", sup_msgs.append, 10)
     observer.create_subscription(WheelCommand, "/karv2/mcu/wheel_command", wheel_cmds.append, 10)
     cmd_pub = observer.create_publisher(Twist, "/cmd_vel_safe", 10)
+    sim_arm_cli = observer.create_client(McuArm, "/karv2/mcu/arm")
     arm_cli = observer.create_client(SupervisorArm, "/karv2/supervisor/arm")
     stop_cli = observer.create_client(Trigger, "/karv2/supervisor/stop")
 
@@ -80,11 +81,37 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         assert abs(odoms[-1].pose.pose.position.x) < 1e-4
 
         assert arm_cli.wait_for_service(timeout_sec=2.0)
+        assert sim_arm_cli.wait_for_service(timeout_sec=2.0)
+        # Test each boundary independently on the isolated graph. A locally
+        # rejected supervisor request must not consume a session identifier.
+        seed = base._next_session_seed
+        for duty, rpm in ((36, 75.0), (100, 75.0), (35, 76.0)):
+            invalid = SupervisorArm.Request(
+                action=SupervisorArm.Request.ACTION_ARM_BENCH_DUTY,
+                owner_id=WheelCommand.OWNER_MANUAL_BENCH, max_duty_pct=duty, max_rpm=rpm)
+            rejected = arm_cli.call_async(invalid)
+            deadline = time.monotonic() + 2
+            while not rejected.done() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert rejected.done() and not rejected.result().accepted
+            assert rejected.result().gate_reason == SupervisorStatus.GATE_REASON_INVALID_LIMITS
+            assert rejected.result().session_id == 0 and base._next_session_seed == seed
+            direct = sim_arm_cli.call_async(McuArm.Request(
+                mode=McuArm.Request.MODE_ARM_BENCH_DUTY, owner_id=WheelCommand.OWNER_MANUAL_BENCH,
+                expected_config_rev=base._synced_config_rev, session_id=123,
+                max_duty_pct=duty, max_rpm=rpm))
+            deadline = time.monotonic() + 2
+            while not direct.done() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert direct.done() and not direct.result().accepted
+            assert direct.result().reject_reason == McuArm.Response.REJECT_INVALID_LIMITS
+            assert direct.result().state == WheelState.STATE_DISARMED
+            assert direct.result().active_session_id == 0
         arm_req = SupervisorArm.Request(
             action=SupervisorArm.Request.ACTION_ARM_AUTONOMY_RPM,
             owner_id=WheelCommand.OWNER_AUTONOMY,
             max_duty_pct=35,
-            max_rpm=90.0,
+            max_rpm=75.0,
         )
         fut = arm_cli.call_async(arm_req)
         t0 = time.monotonic()

@@ -56,6 +56,7 @@ GATE_REASON_NAMES = {
     5: "STOP_LATCHED",
     10: "COMMAND_TIMEOUT",
     16: "PHYSICAL_INHIBIT_UNKNOWN",
+    17: "INVALID_LIMITS",
 }
 BENCH_WHEELS = {"FL": 1, "FR": 2, "RL": 4, "RR": 8, "ALL": 15}
 BENCH_DURATIONS_MS = (250, 500, 1000, 2000, 5000)
@@ -707,7 +708,7 @@ class ManualDriveAuthority:
                 action=SupervisorArm.Request.ACTION_ARM_BENCH_DUTY,
                 owner_id=WheelCommand.OWNER_MANUAL_BENCH,
                 max_duty_pct=self.max_duty_pct,
-                max_rpm=75.0,
+                max_rpm=0.0,  # Resolve the current limit at the supervisor.
             )
             if response is None:
                 raise ManualWebError("supervisor_unavailable", "manual supervisor arm service timed out", HTTPStatus.SERVICE_UNAVAILABLE)

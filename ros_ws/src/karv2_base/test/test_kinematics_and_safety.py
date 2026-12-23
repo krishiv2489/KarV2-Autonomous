@@ -251,3 +251,17 @@ def test_editable_metadata_cannot_relax_motion_limits(tmp_path, key, value):
     path.write_text(yaml.safe_dump(raw))
     with pytest.raises(ProfileValidationError, match=key):
         load_and_validate_robot_profile(path)
+
+
+def test_arm_limits_use_stricter_profile_or_readback():
+    from karv2_base.arm_policy import arm_limits
+
+    caps = dict(mcu_duty=30, mcu_rpm=70.0, profile_duty=25, profile_rpm=75.0)
+    assert arm_limits(0, 0, **caps) == (25, 70.0)
+    assert arm_limits(20, 45, **caps) == (20, 45)
+    for duty, rpm in ((26, 70), (-1, 0), (25, 71), (0, -1), (0, 0.5), (0, math.nan), (0, math.inf)):
+        assert arm_limits(duty, rpm, **caps) is None
+    assert arm_limits(35, 75, mcu_duty=35, mcu_rpm=75) == (35, 75)
+    assert arm_limits(0, 0, mcu_duty=36, mcu_rpm=75) is None
+    assert arm_limits(31, 0, mcu_duty=30, mcu_rpm=75) is None
+    assert arm_limits(0, 0, mcu_duty=35, mcu_rpm=math.nan) is None

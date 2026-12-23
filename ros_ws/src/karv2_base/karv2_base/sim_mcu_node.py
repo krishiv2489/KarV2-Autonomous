@@ -12,6 +12,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
 
+from .arm_policy import arm_limits
 from karv2_interfaces.msg import ImuRaw, McuStatus, WheelCommand, WheelState
 from karv2_interfaces.srv import McuArm, McuConfig, McuStop, McuWheelTest
 
@@ -74,7 +75,7 @@ class KarV2SimMcuNode(Node):
         self._max_duty = 35
         self._deadtime_ms = 80
         self._stall_ms = 600
-        self._max_rpm = 90.0
+        self._max_rpm = 75.0
         self._target_rpm = [0.0, 0.0, 0.0, 0.0]
         self._actual_rpm = [0.0, 0.0, 0.0, 0.0]
         self._counts_float = [0.0, 0.0, 0.0, 0.0]
@@ -110,6 +111,8 @@ class KarV2SimMcuNode(Node):
 
     def _on_arm(self, req: McuArm.Request, res: McuArm.Response) -> McuArm.Response:
         with self._lock:
+            limits = arm_limits(req.max_duty_pct, req.max_rpm,
+                                mcu_duty=self._max_duty, mcu_rpm=self._max_rpm)
             if self._state in {WheelState.STATE_FAULT, WheelState.STATE_STOP_LATCHED}:
                 res.accepted = False
                 res.reject_reason = McuArm.Response.REJECT_STOP_LATCHED
@@ -119,7 +122,7 @@ class KarV2SimMcuNode(Node):
             elif req.expected_config_rev != self._config_rev:
                 res.accepted = False
                 res.reject_reason = McuArm.Response.REJECT_CONFIG_REV_MISMATCH
-            elif not 0 <= req.max_duty_pct <= self._max_duty:
+            elif limits is None:
                 res.accepted = False
                 res.reject_reason = McuArm.Response.REJECT_INVALID_LIMITS
             elif req.mode == McuArm.Request.MODE_ARM_AUTONOMY_RPM and any(p < 1.0 for p in self._ppr):
@@ -127,7 +130,8 @@ class KarV2SimMcuNode(Node):
                 res.reject_reason = McuArm.Response.REJECT_PPR_UNCALIBRATED
             else:
                 self._state = WheelState.STATE_ARMED_IDLE
-                self._session_duty = req.max_duty_pct or self._max_duty
+                self._session_duty, self._session_rpm = limits
+                self._arm_mode = req.mode
                 self._owner = int(req.owner_id)
                 self._session_id = int(req.session_id)
                 self._last_seq = 0
@@ -170,7 +174,8 @@ class KarV2SimMcuNode(Node):
                 elif req.expected_config_rev != self._config_rev:
                     res.accepted = False
                     res.reject_reason = McuConfig.Response.REJECT_REV_CONFLICT
-                elif not (1 <= req.max_duty_pct <= 35 and 50 <= req.watchdog_ms <= 300
+                elif not (1 <= req.max_duty_pct <= 35 and 5 <= req.max_rpm <= 150
+                          and 50 <= req.watchdog_ms <= 300
                           and 80 <= req.reversal_deadtime_ms <= 1000 and 150 <= req.stall_timeout_ms <= 600):
                     res.accepted = False
                     res.reject_reason = McuConfig.Response.REJECT_INVALID_RANGE
@@ -226,12 +231,22 @@ class KarV2SimMcuNode(Node):
                 return
             if self._state not in {WheelState.STATE_ARMED_IDLE, WheelState.STATE_ACTIVE_DUTY, WheelState.STATE_ACTIVE_RPM}:
                 return
-            if msg.session_id != self._session_id or msg.seq <= self._last_seq:
+            now_ms = self._now_us() // 1000
+            if (msg.session_id != self._session_id or msg.seq <= self._last_seq
+                    or msg.owner_id != self._owner or now_ms - self._last_cmd_ms >= self._watchdog_ms):
                 return
-            if msg.mode == WheelCommand.MODE_BENCH_DUTY and any(abs(d) > self._session_duty for d in msg.duty_pct):
+            if msg.mode == WheelCommand.MODE_BENCH_DUTY:
+                if self._arm_mode != McuArm.Request.MODE_ARM_BENCH_DUTY or any(
+                        abs(d) > self._session_duty for d in msg.duty_pct):
+                    return
+            elif msg.mode == WheelCommand.MODE_VELOCITY_RPM:
+                if self._arm_mode != McuArm.Request.MODE_ARM_AUTONOMY_RPM or any(
+                        not math.isfinite(r) or abs(r) > self._session_rpm for r in msg.target_rpm):
+                    return
+            else:
                 return
             self._last_seq = int(msg.seq)
-            self._last_cmd_ms = int(self._now_us() // 1000)
+            self._last_cmd_ms = now_ms
             if msg.mode == WheelCommand.MODE_VELOCITY_RPM:
                 self._state = WheelState.STATE_ACTIVE_RPM
                 self._target_rpm = [float(x) for x in msg.target_rpm]

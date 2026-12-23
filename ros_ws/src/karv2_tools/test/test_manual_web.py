@@ -10,7 +10,8 @@ import time
 import urllib.request
 
 import pytest
-from karv2_interfaces.srv import McuWheelTest
+from karv2_interfaces.msg import WheelCommand
+from karv2_interfaces.srv import McuWheelTest, SupervisorArm
 
 from karv2_tools.manual_web import ManualDriveAuthority, ManualWebError, _ManualHTTPServer
 
@@ -152,6 +153,9 @@ def test_manual_drive_uses_supervisor_session_and_zeros_on_release() -> None:
     assert result["angular_z_rad_s"] == pytest.approx(0.0)
     assert fake.twists[-1] == pytest.approx((0.06, 0.0))
     assert fake.arm_calls[0]["max_duty_pct"] == 35
+    assert fake.arm_calls[0]["action"] == SupervisorArm.Request.ACTION_ARM_BENCH_DUTY
+    assert fake.arm_calls[0]["owner_id"] == WheelCommand.OWNER_MANUAL_BENCH
+    assert fake.arm_calls[0]["max_rpm"] == 0.0
 
     authority.release("browser-a")
     assert fake.twists[-1] == pytest.approx((0.0, 0.0))
