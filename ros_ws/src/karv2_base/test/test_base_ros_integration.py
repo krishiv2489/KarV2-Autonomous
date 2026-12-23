@@ -112,6 +112,9 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         # Stream forward cmd_vel_safe for 0.8s and verify forward motion
         twist = Twist()
         twist.linear.x = 0.20
+        # Exclude the baseline, but retain samples taken during the drive.
+        # Waiting exclusively for a callback after the stream races the executor.
+        sample_index = len(odoms)
         for _ in range(16):
             cmd_pub.publish(twist)
             time.sleep(0.05)
@@ -119,7 +122,6 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         # Count differences can be zero on an individual short timer tick.
         # Require both thresholds on one fresh sample while the command is
         # still current. Do not send additional commands or renew the lease.
-        sample_index = len(odoms)
         deadline = time.monotonic() + 0.10
         while time.monotonic() < deadline:
             samples = odoms[sample_index:]
@@ -135,12 +137,22 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
 
         # Stop service must disarm and latch STOP
         assert stop_cli.wait_for_service(timeout_sec=2.0)
+        before_stop = len(sup_msgs)
         sfut = stop_cli.call_async(Trigger.Request())
         t0 = time.monotonic()
         while not sfut.done() and time.monotonic() - t0 < 2.0:
             time.sleep(0.02)
         assert sfut.done() and sfut.result().success is True
-        time.sleep(0.25)
+        # Wait for a new status carrying the STOP result, not a fixed sleep.
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            if len(sup_msgs) > before_stop:
+                status = sup_msgs[-1]
+                if (not status.armed and status.mcu_state == WheelState.STATE_STOP_LATCHED
+                        and abs(status.actual_vx_mps) <= 0.03):
+                    break
+            time.sleep(0.01)
+        assert len(sup_msgs) > before_stop
         assert sup_msgs[-1].armed is False
         assert sup_msgs[-1].mcu_state == WheelState.STATE_STOP_LATCHED
         assert math.isclose(sup_msgs[-1].actual_vx_mps, 0.0, abs_tol=0.03)
