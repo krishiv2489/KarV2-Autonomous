@@ -68,6 +68,11 @@ async function test(browser,width,height){
  assert.ok(plan.travel_m>27)
  await p.goto(new URL('monitor.html',url).href)
  await click('demo')
+ await fits('overview')
+ for(const view of ['sensors','details','history']){
+   await p.locator('[data-page='+view+']').click()
+   await fits(view)
+ }
  await fits('monitor')
  const history=await read('saveHealth')
  assert.equal(history.source,'sample')
@@ -75,6 +80,7 @@ async function test(browser,width,height){
  assert.equal(history.observations[0].streams.camera.state,'absent')
  assert.ok(!JSON.stringify(history).includes('pixels'))
  await click('demo')
+ await p.locator('[data-page=history]').click()
  assert.equal((await read('saveHealth')).observations.length,1)
  assert.deepEqual(errors,[])
  await p.close()

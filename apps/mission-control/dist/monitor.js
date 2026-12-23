@@ -1,10 +1,13 @@
 'use strict'
 const el=id=>document.getElementById(id)
-const labels={mcu:'Motor controller',mission:'Mission',imu:'IMU',odom:'Wheel odometry',filtered:'Filtered odometry',stop:'Stop sign'}
+const labels={tf:'Dynamic TF · latest batch',static_tf:'Static TF · latest batch',speed_limit:'Speed limit event',sonar_a:'Sonar A',sonar_b:'Sonar B',tof:'Time of flight',raw_range:'MCU range · latest',
+ demand:'Wheel command · observed',diagnostics:'Diagnostics',joints:'Wheel joints',inertial:'Processed IMU',
+ manual:'Manual input',nav:'Navigation input',smoothed:'Smoothed input',safe:'Safe velocity topic',localization:'AMCL pose',mcu:'Motor controller',mission:'Mission',imu:'IMU',odom:'Wheel odometry',filtered:'Filtered odometry',stop:'Stop sign'}
 const local=['localhost','127.0.0.1'].includes(location.hostname)
 let sample=false, generation=0, snapshot=null, cached=null, previous={}
 for(const [id,label] of Object.entries(labels)){
  const section=document.createElement('section')
+ section.id='signal-'+id
  section.innerHTML='<div class="bar"><h2>'+label+'</h2><span id="'+id+'State"></span></div><div id="'+id+'"></div>'
  el('metrics').append(section)
 }
@@ -110,6 +113,7 @@ el('saveHealth').onclick=()=>{
 let lastMap
 function render(rows,status){
  snapshot=rows
+ instruments.observe(rows)
  updateHistory(rows)
  el('save').disabled=!rows
  el('connection').textContent=status
@@ -120,6 +124,7 @@ function render(rows,status){
   tag.textContent=state+(row?.age!=null?' · '+row.age.toFixed(1)+' s':'')
   tag.dataset.state=state
   tag.title=row?.topic||''
+  if(row?.receipt_hz!=null)tag.textContent+=' · '+row.receipt_hz+' Hz'
   const detail=key==='supervisor'&&data?' · '+data.gate+' · '+data.faults+' · armed '+data.armed:key==='mcu'&&data?' · faults '+data.faults:''
   if(previous[key]!==state+detail){log(key+' · '+state+detail);previous[key]=state+detail}
   if(key==='camera')showCamera(data)
@@ -131,13 +136,18 @@ function render(rows,status){
    el('rows').replaceChildren()
    ;['FL','FR','RL','RR'].forEach((wheel,i)=>{
     const tr=document.createElement('tr')
-    for(const val of [wheel,...(data?.rows[i]||Array(5).fill(null))]){
+    for(const val of [wheel,...(data?.rows[i]||Array(5).fill(null)),data?.pulse_hz?.[i],data?.requested_duty_pct?.[i]]){
      const td=document.createElement('td');td.textContent=fmt(val);tr.append(td)
     }
     el('rows').append(tr)
    })
-   el('driveNote').textContent=data?.state||'Wheel feedback unavailable'
+   el('driveNote').textContent=data?[data.state,'FL / FR / RL / RR','Command age '+fmt(data.cmd_age_ms)+' ms','Sequence '+fmt(data.sample_seq),'Encoder valid '+fmt(data.encoder_valid),'RPM valid '+fmt(data.rpm_valid)].join(' · '):'Wheel feedback unavailable'
   }else fields(key,data)
+ }
+}
+el('filter').oninput=()=>{
+ for(const [key,name] of Object.entries(labels)){
+  el('signal-'+key).hidden=!(name+' '+(snapshot?.[key]?.topic||'')).toLowerCase().includes(el('filter').value.trim().toLowerCase())
  }
 }
 function fixture(){
@@ -147,15 +157,18 @@ function fixture(){
  })
  const cells=Array.from({length:80},(_,y)=>Array.from({length:120},(_,x)=>
   x<4||x>115||y<4||y>75?-1:x===4||x===115||y===4||y===75||x===42&&y<54||x>70&&x<86&&y>38&&y<56?100:0))
- const data={scan:{frame:'sample_laser',count:480,points},map:{frame:'sample_map',cells,width:120,height:80,resolution:.1},
+ const data={sonar_a:{distance_m:.61},sonar_b:{distance_m:.72},tof:{distance_m:.53},scan:{frame:'sample_laser',count:480,points},map:{frame:'sample_map',cells,width:120,height:80,resolution:.1},
  wheels:{state:'SIMULATED',rows:Array.from({length:4},(_,i)=>[0,0,0,100+i,'ZERO'])},
  supervisor:{gate:'SIM_NO_ACTUATION',armed:false,inhibit:'UNKNOWN',faults:'0x0'},
  mcu:{faults:'0x0',boot:'sample'},imu:{accel:[0,0,9.81],gyro:[0,0,0]},mission:{state:'WAIT_FOR_ARM',approved:false},
  odom:{frame:'sample_odom',x:0,y:0,speed:0},filtered:{frame:'sample_odom',x:0,y:0,speed:0},stop:{confirmed:false}}
  return Object.fromEntries(Object.entries(data).map(([k,v])=>[k,{data:v,state:'sample'}]))
 }
+let credential=''
 async function read(path){
- const res=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(1300)})
+ const url=local?path:'http://127.0.0.1:8765'+path
+ const res=await fetch(url,{cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
+  headers:credential?{Authorization:'Bearer '+credential}:{},signal:AbortSignal.timeout(1500)})
  if(!res.ok)throw Error()
  return res.json()
 }
@@ -172,24 +185,56 @@ async function poll(token){
    }
    rows.map={...cached,age:rows.map.age}
   }else cached=null
+  if(!rows.mcu?.state||!rows.wheels?.state)throw Error('Unexpected bridge response')
   render(rows,'ROS bridge · read only')
+  el('setup').open=false
  }catch{
-  if(token===generation){cached=null;render(null,'Bridge unavailable')}
+  if(token===generation){
+   cached=null
+   render(null,'Bridge unavailable · check tunnel, token and local network access')
+   if(credential){
+    credential=''
+    el('disconnect').hidden=true
+    el('demo').disabled=false
+    el('pair').hidden=false
+    el('setup').open=true
+    return
+   }
+  }
  }
  if(token===generation)setTimeout(()=>poll(token),350)
 }
 function start(){
  generation++;cached=null
+ instruments.clear()
+ el('pair').hidden=local||!!credential||sample
+ el('disconnect').hidden=!credential
+ el('demo').disabled=!!credential
+ el('filter').value=''
+ el('filter').oninput()
  recentPolls.length=0
  for(const bar of lanes.values())bar.replaceChildren()
  previous={}
  el('log').textContent=''
  el('demo').textContent=sample?'Exit sample':'Preview sample'
  if(sample)return render(fixture(),'Sample · offline')
- render(null,local?'Connecting…':'Local bridge required')
- if(local)poll(generation)
+ render(null,local||credential?'Connecting…':'Local bridge required')
+ if(local||credential)poll(generation)
 }
-el('demo').onclick=()=>{sample=!sample;start()}
+el('pair').onsubmit=e=>{
+ e.preventDefault()
+ const value=el('secret').value.trim()
+ el('secret').value=''
+ if(!/^[A-Za-z0-9_-]{43}$/.test(value)){
+  el('connection').textContent='Expected the 43-character bridge token'
+  return
+ }
+ credential=value
+ sample=false
+ start()
+}
+el('disconnect').onclick=()=>{credential='';start();el('setup').open=true}
+el('demo').onclick=()=>{sample=!sample;el('secret').value='';el('setup').open=!sample&&!local;start()}
 el('save').onclick=()=>{
  if(!snapshot)return
  const a=document.createElement('a')

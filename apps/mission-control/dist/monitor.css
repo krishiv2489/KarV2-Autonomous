@@ -31,3 +31,39 @@ header,section{background:#10151c;border-color:#29313a}
 #lanes i:hover{background:white}
 #window{color:#92acc4}small{font-size:12px}
 @media(max-width:800px){#lanes{grid-template-columns:1fr}#lanes label{grid-template-columns:130px 1fr}}
+[hidden]{display:none!important}
+:root{color-scheme:dark}
+button,select,input{font:500 14px system-ui;color:#dce8f3;background:#17222e;border:1px solid #344555;padding:9px 13px;border-radius:8px}
+button[aria-pressed=true],#connect{background:#5eebce;color:#091c1b;border-color:#5eebce}
+:focus-visible{outline:2px solid #65efd2;outline-offset:2px}
+#pair,nav,#traceKey{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#pair{margin:14px 0;color:#c9d4e1;font-size:14px}
+#pair input{margin:5px;width:clamp(195px,25vw,380px)}
+#summary,#tyres,#proximity{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin:15px 0}
+#summary>div,#proximity>div,#tyres>div{background:#121a23;border-radius:10px;border:1px solid #25323f;padding:15px}
+#summary span,#proximity span,#tyres span{font:14px system-ui;color:#aebdd0}
+#summary b,#tyres b,#proximity b{display:block;overflow-wrap:anywhere;margin-top:7px;font:600 clamp(14px,1.15vw,19px) monospace}
+#summary [data-tone=fault]{color:#ff9484}
+#tyres{grid-template-columns:repeat(4,minmax(0,1fr))}
+#tyres>div{padding:8px 10px}
+#tyres b,#proximity b{color:#6ce8ce}
+#proximity{grid-template-columns:repeat(3,minmax(0,1fr))}
+#vehicle{cursor:grab;touch-action:none;background:radial-gradient(ellipse at center,#263b4a,#0c151c)}
+#vehicle:active{cursor:grabbing}
+#traceKey{gap:16px;padding:16px 0 22px}
+#traceKey span{font:15px monospace}
+.span,#signal-diagnostics{grid-column:1/-1}
+#metrics{align-items:start}
+#metrics section{max-height:475px;overflow:auto}
+#filter{width:min(100%,440px);margin-top:14px}
+dl{gap:16px}dd{text-align:right}
+footer{line-height:1.55}
+@media(max-width:1000px){#summary{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:580px){
+ #summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+ #summary>div,#proximity>div,#tyres>div{padding:9px 6px}
+ nav{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+ nav button{margin:0}#tyres,#proximity{gap:4px}
+ #pair input{display:block;width:100%;margin:6px 0}#pair label{width:100%}
+ #traceKey{gap:8px}#traceKey span{font-size:13px}
+}
