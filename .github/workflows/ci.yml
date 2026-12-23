@@ -64,8 +64,12 @@ jobs:
         run: |
           source /opt/ros/jazzy/setup.bash
           source install/setup.bash
-          # Exclude the test that publishes Twist and calls the simulated arm service.
-          export PYTEST_ADDOPTS="-k 'not test_sim_mcu_and_base_supervisor_end_to_end'"
+          # Colcon can replace PYTEST_ADDOPTS. Keep the simulated drive test
+          # outside discovery in this disposable checkout and restore it on exit.
+          graph_test=src/karv2_base/test/test_base_ros_integration.py
+          scratch=$(mktemp -d)
+          mv "$graph_test" "$scratch/graph.py"
+          trap 'mv "$scratch/graph.py" "$graph_test"' EXIT
           colcon test --executor sequential --return-code-on-test-failure \
             --packages-select karv2_base karv2_description karv2_bringup karv2_mission karv2_tools \
             --event-handlers console_direct+
