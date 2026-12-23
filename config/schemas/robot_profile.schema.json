@@ -16,7 +16,16 @@
         "notes": {"type": "string"}
       }
     },
-    "mcu": {"type": "object"},
+    "mcu": {
+      "type": "object",
+      "required": ["max_duty_pct", "watchdog_ms", "reversal_deadtime_ms", "stall_timeout_ms"],
+      "properties": {
+        "max_duty_pct": {"type": "object", "required": ["value"], "properties": {"value": {"type": "integer", "minimum": 1, "maximum": 35}}},
+        "watchdog_ms": {"type": "object", "required": ["value"], "properties": {"value": {"type": "integer", "minimum": 50, "maximum": 300}}},
+        "reversal_deadtime_ms": {"type": "object", "required": ["value"], "properties": {"value": {"type": "integer", "minimum": 80, "maximum": 1000}}},
+        "stall_timeout_ms": {"type": "object", "required": ["value"], "properties": {"value": {"type": "integer", "minimum": 150, "maximum": 600}}}
+      }
+    },
     "wheels": {"type": "object"},
     "geometry": {"type": "object"},
     "sensors": {"type": "object"},

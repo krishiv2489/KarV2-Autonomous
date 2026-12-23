@@ -36,12 +36,11 @@ void kv2_config_defaults(Kv2Config *cfg)
         cfg->pid_kd[i] = 0.00f;
         cfg->pid_ff[i] = 0.45f;
     }
-    cfg->max_duty_pct = 35;
+    cfg->max_duty_pct = KV2_HARD_MAX_DUTY_PCT;
     cfg->max_rpm = 75.0f;
     cfg->watchdog_ms = 300u;
     cfg->reversal_deadtime_ms = 80u;
     cfg->stall_timeout_ms = 600u;
-    cfg->stall_min_delta_counts = 2u;
 }
 
 bool kv2_config_validate(const Kv2Config *cfg)
@@ -90,9 +89,6 @@ bool kv2_config_validate(const Kv2Config *cfg)
         cfg->stall_timeout_ms > KV2_HARD_MAX_STALL_TIMEOUT_MS) {
         return false;
     }
-    if (cfg->stall_min_delta_counts < 1u || cfg->stall_min_delta_counts > 500u) {
-        return false;
-    }
     return true;
 }
 
@@ -126,7 +122,6 @@ void kv2_config_to_blob(const Kv2Config *cfg, Kv2ConfigBlob *blob)
     blob->max_duty_pct = cfg->max_duty_pct;
     blob->watchdog_ms = cfg->watchdog_ms;
     blob->reversal_deadtime_ms = cfg->reversal_deadtime_ms;
-    blob->stall_min_delta_counts = cfg->stall_min_delta_counts;
     blob->max_rpm = cfg->max_rpm;
     blob->stall_timeout_ms = cfg->stall_timeout_ms;
     blob->crc32 = kv2_crc32(blob, offsetof(Kv2ConfigBlob, crc32));
@@ -161,7 +156,6 @@ bool kv2_config_from_blob(const Kv2ConfigBlob *blob, Kv2Config *cfg)
     tmp.max_duty_pct = blob->max_duty_pct;
     tmp.watchdog_ms = blob->watchdog_ms;
     tmp.reversal_deadtime_ms = blob->reversal_deadtime_ms;
-    tmp.stall_min_delta_counts = blob->stall_min_delta_counts;
     tmp.max_rpm = blob->max_rpm;
     tmp.stall_timeout_ms = blob->stall_timeout_ms;
     if (!kv2_config_validate(&tmp)) {

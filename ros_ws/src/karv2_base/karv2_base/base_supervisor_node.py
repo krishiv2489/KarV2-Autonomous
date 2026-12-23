@@ -683,7 +683,7 @@ class KarV2BaseSupervisorNode(Node):
             status = self._last_status
             wheel_fresh = self._last_wheel_mono is not None and (now_m - self._last_wheel_mono) <= self._mcu_timeout_s
             status_fresh = self._last_status_mono is not None and (now_m - self._last_status_mono) <= max(self._mcu_timeout_s, 1.0)
-            mcu_connected = wheel_fresh or status_fresh
+            mcu_connected = status_fresh and wheel_fresh
             imu_fresh = self._last_imu_mono is not None and (now_m - self._last_imu_mono) <= (prof.imu_timeout_s if prof else 0.35)
             odom_fresh = wheel_fresh and (self._odom_reason in {"ok", "baseline_initialized"})
             scan_fresh = self._last_scan_mono is not None and (now_m - self._last_scan_mono) <= (prof.scan_timeout_s if prof else 0.50)
@@ -693,7 +693,7 @@ class KarV2BaseSupervisorNode(Node):
             mcu_fault_flags = int(status.fault_flags) if status else 0
             mcu_stop_latched = bool(status and status.state == WheelState.STATE_STOP_LATCHED)
             cal_valid = bool(status.ppr_calibrated) if status else False
-            physical_inhibit = int(status.physical_inhibit) if status else 0
+            physical_inhibit = int(status.physical_inhibit) if status and status_fresh else 0
             self._physical_inhibit = physical_inhibit
 
             gate = evaluate_supervisor_gate(

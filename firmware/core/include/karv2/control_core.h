@@ -112,6 +112,8 @@ typedef struct {
     uint8_t mode;
     int16_t duty_pct;
     float target_rpm;
+    uint32_t session_id;
+    uint32_t keepalive_seq;
     uint64_t deadline_ms;
     uint64_t cooldown_until_ms;
     uint8_t last_result;
@@ -152,6 +154,7 @@ typedef struct {
     bool reversing_deadtime[KV2_WHEEL_COUNT];
 
     bool stall_monitoring[KV2_WHEEL_COUNT];
+    uint32_t startup_window_ms[KV2_WHEEL_COUNT];
     bool stall_startup[KV2_WHEEL_COUNT];
     uint64_t stall_anchor_ms[KV2_WHEEL_COUNT];
     int64_t stall_anchor_count[KV2_WHEEL_COUNT];
@@ -206,6 +209,9 @@ bool kv2_control_accept_command(
     uint64_t now_ms
 );
 
+bool kv2_control_test_keepalive(Kv2ControlCore *core, uint32_t session_id,
+                                uint32_t seq, uint64_t now_ms);
+
 Kv2WheelTestReject kv2_control_wheel_test(
     Kv2ControlCore *core,
     uint8_t wheel_mask,
@@ -213,6 +219,7 @@ Kv2WheelTestReject kv2_control_wheel_test(
     int16_t duty_pct,
     float target_rpm,
     uint16_t duration_ms,
+    uint32_t session_id,
     bool cancel,
     uint64_t now_ms
 );

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 import threading
 import time
 from typing import Any
@@ -40,6 +41,10 @@ class KarV2RosClient:
         self.node = Node(f"karv2_tools_client_{int(time.time() * 1000) % 100000}")
         self._lock = threading.Lock()
         self._req_seq = 0
+        self._test_lock = threading.Lock()
+        self._test_token = 0
+        self._test_pending = None
+        self._test_external = False
 
         self.mcu_status: McuStatus | None = None
         self.mcu_status_ts: float = 0.0
@@ -88,6 +93,7 @@ class KarV2RosClient:
         self._exec = SingleThreadedExecutor()
         self._exec.add_node(self.node)
         self._running = True
+        self._test_timer = self.node.create_timer(0.075, self._test_timer_tick)
         self._spin_thread = threading.Thread(target=self._spin_loop, daemon=True)
         self._spin_thread.start()
 
@@ -212,6 +218,7 @@ class KarV2RosClient:
         # Do not use a one-shot service_is_ready() check here. Fast DDS
         # discovery can complete just after the CLI process starts, and a
         # skipped STOP request must never be reported as if it were sent.
+        self._end_test_lease()
         treq = McuWheelTest.Request(request_id=self._next_req(), cancel=True)
         tres = self._call(self._mcu_test_cli, treq, timeout_s=1.0)
         res_out["wheel_test_cancel"] = bool(tres)
@@ -263,6 +270,39 @@ class KarV2RosClient:
         req.request_id = self._next_req()
         return self._call(self._mcu_cfg_cli, req, timeout_s=4.0)
 
+    def _end_test_lease(self) -> None:
+        with self._test_lock:
+            self._test_token = 0
+            self._test_request = 0
+
+    def _test_timer_tick(self) -> None:
+        self.refresh_wheel_test(external=False)
+
+    def refresh_wheel_test(self, *, external: bool = True) -> None:
+        """Only one outstanding renewal. Browser tests require an owner heartbeat."""
+        with self._test_lock:
+            if not self._test_token or external != self._test_external:
+                return
+            if time.monotonic() >= self._test_deadline:
+                self._test_token = 0
+                return
+            try:
+                if self._test_pending is not None:
+                    if not self._test_pending.done():
+                        return
+                    if not self._test_pending.result().accepted:
+                        self._test_token = 0
+                        return
+                self._test_seq += 1
+                req = McuWheelTest.Request(
+                    request_id=self._next_req(), session_id=self._test_token,
+                    keepalive_seq=self._test_seq,
+                )
+                self._test_pending = self._mcu_test_cli.call_async(req)
+            except Exception as exc:
+                self._test_token = 0
+                self.node.get_logger().error(f"Wheel test renewal stopped: {exc}")
+
     def wheel_test(
         self,
         *,
@@ -272,10 +312,15 @@ class KarV2RosClient:
         target_rpm: float,
         duration_ms: int,
         cancel: bool = False,
+        external_heartbeat: bool = False,
     ) -> McuWheelTest.Response | None:
+        token = 0 if cancel else secrets.randbelow(0xffffffff) + 1
+        with self._test_lock:
+            self._test_token = 0
+            self._test_request = token
         req = McuWheelTest.Request(
             request_id=self._next_req(),
-            session_id=0,
+            session_id=token,
             wheel_mask=wheel_mask,
             mode=mode,
             duty_pct=duty_pct,
@@ -283,7 +328,16 @@ class KarV2RosClient:
             duration_ms=duration_ms,
             cancel=cancel,
         )
-        return self._call(self._mcu_test_cli, req, timeout_s=2.0)
+        response = self._call(self._mcu_test_cli, req, timeout_s=2.0)
+        if token and response and response.accepted and response.request_id == req.request_id:
+            with self._test_lock:
+                if token == self._test_request:
+                    self._test_token = token
+                    self._test_seq = 0
+                    self._test_external = external_heartbeat
+                    self._test_deadline = time.monotonic() + duration_ms / 1000
+                    self._test_pending = None
+        return response
 
     def supervisor_arm(self, *, action: int, owner_id: int, max_duty_pct: int, max_rpm: float) -> SupervisorArm.Response | None:
         return self._call(
@@ -332,6 +386,7 @@ class KarV2RosClient:
         )
 
     def close(self, *, release_manual_motion: bool = True) -> None:
+        self._end_test_lease()
         if release_manual_motion:
             try:
                 snap = self.snapshot()

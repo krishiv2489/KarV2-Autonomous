@@ -14,12 +14,11 @@ static void make_calibrated_cfg(Kv2Config *cfg)
     for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
         cfg->encoder_ppr[i] = 200.0f;
     }
-    cfg->max_duty_pct = 45;
+    cfg->max_duty_pct = 35;
     cfg->max_rpm = 90.0f;
     cfg->watchdog_ms = 300;
     cfg->reversal_deadtime_ms = 80;
     cfg->stall_timeout_ms = 300;
-    cfg->stall_min_delta_counts = 2;
 }
 
 static void make_low_speed_cfg(Kv2Config *cfg)
@@ -34,17 +33,16 @@ static void make_low_speed_cfg(Kv2Config *cfg)
     cfg->max_rpm = 75.0f;
     cfg->watchdog_ms = 300;
     cfg->stall_timeout_ms = 600;
-    cfg->stall_min_delta_counts = 2;
 }
 
-static Kv2ControlSensorInput make_unconfigured_inhibit_sensor(void)
+static Kv2ControlSensorInput released_input(void)
 {
     Kv2ControlSensorInput sensor = {
         .stamp_us = 100000ULL,
         .encoder_count = {0, 0, 0, 0},
         .encoder_valid = {true, true, true, true},
-        .physical_inhibit = KV2_INHIBIT_UNKNOWN,
-        .physical_inhibit_configured = false,
+        .physical_inhibit = KV2_INHIBIT_RELEASED_RUN,
+        .physical_inhibit_configured = true,
     };
     return sensor;
 }
@@ -76,8 +74,8 @@ static void test_config_crc_and_bounds(void)
     blob.crc32 ^= 0x1234u;
     assert(!kv2_config_from_blob(&blob, &decoded));
 
-    /* Out-of-bounds watchdog (> 350ms) -> reject */
-    cfg.watchdog_ms = 351;
+    /* Out-of-bounds watchdog (> 300ms) -> reject */
+    cfg.watchdog_ms = 301;
     assert(!kv2_config_validate(&cfg));
     cfg.watchdog_ms = 300;
     cfg.reversal_deadtime_ms = 79;
@@ -230,6 +228,8 @@ static void test_arm_watchdog_reversal_and_stop(void)
     assert(core.applied_duty_pct[0] < 0);
 
     /* Watchdog expiry at lease=250ms (from cmd at t=90 -> t=340) */
+    assert(!kv2_control_accept_command(&core, 111, 3, 250, KV2_CMD_BENCH_DUTY,
+                                       KV2_OWNER_MANUAL_BENCH, d_rev, r_zero, 340));
     sin.stamp_us = 340000ULL;
     kv2_control_tick(&core, &sin, 340);
     assert(core.state == KV2_STATE_FAULT);
@@ -248,7 +248,7 @@ static void test_closed_loop_pid_and_stall_and_inhibit(void)
     Kv2ControlCore core;
     kv2_control_init(&core, &cfg, true);
 
-    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 500, 1, 45, 90.0f, 100) ==
+    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 500, 1, 35, 90.0f, 100) ==
            KV2_ARM_REJECT_NONE);
 
     int16_t d_zero[4] = {0, 0, 0, 0};
@@ -299,7 +299,7 @@ static void test_closed_loop_pid_and_stall_and_inhibit(void)
 
     /* Clear stall fault, test physical inhibit trip & no-restart on reclosure */
     assert(kv2_control_clear_latch_and_fault(&core, 800));
-    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 501, 1, 45, 90.0f, 810) ==
+    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 501, 1, 35, 90.0f, 810) ==
            KV2_ARM_REJECT_NONE);
     assert(kv2_control_accept_command(&core, 501, 1, 300, KV2_CMD_VELOCITY_RPM, KV2_OWNER_AUTONOMY, d_zero, r_tgt, 810));
     sin.stamp_us = 820000ULL;
@@ -314,12 +314,12 @@ static void test_closed_loop_pid_and_stall_and_inhibit(void)
     sin.physical_inhibit = KV2_INHIBIT_RELEASED_RUN;
     kv2_control_tick(&core, &sin, 830);
     assert(core.state == KV2_STATE_FAULT);
-    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 502, 1, 45, 90.0f, 840) ==
+    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 502, 1, 35, 90.0f, 840) ==
            KV2_ARM_REJECT_FAULT_ACTIVE);
 
     /* Feedback loss while armed is also a latched inhibit fault. */
     assert(kv2_control_clear_latch_and_fault(&core, 900));
-    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 503, 1, 45, 90.0f, 910) ==
+    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 503, 1, 35, 90.0f, 910) ==
            KV2_ARM_REJECT_NONE);
     assert(kv2_control_accept_command(&core, 503, 1, 300, KV2_CMD_VELOCITY_RPM, KV2_OWNER_AUTONOMY, d_zero, r_tgt, 910));
     sin.stamp_us = 920000ULL;
@@ -330,25 +330,36 @@ static void test_closed_loop_pid_and_stall_and_inhibit(void)
     assert(kv2_control_all_zero_applied(&core));
 }
 
+/* Model an independent 10 Hz client even between sparse sensor samples. */
+static void tick_with_client(Kv2ControlCore *core, Kv2ControlSensorInput *sensor, uint64_t ms)
+{
+    while (core->wheel_test.active && core->last_cmd_ms + 100 < core->wheel_test.deadline_ms &&
+           core->last_cmd_ms + 100 <= ms) {
+        assert(kv2_control_test_keepalive(core, 42, core->wheel_test.keepalive_seq + 1,
+                                          core->last_cmd_ms + 100));
+    }
+    kv2_control_tick(core, sensor, ms);
+}
+
 static void test_low_speed_rpm_startup_and_sparse_regulation(void)
 {
     Kv2Config cfg;
     make_low_speed_cfg(&cfg);
     Kv2ControlCore core;
     kv2_control_init(&core, &cfg, true);
-    Kv2ControlSensorInput sensor = make_unconfigured_inhibit_sensor();
+    Kv2ControlSensorInput sensor = released_input();
 
     /* Reproduce the physical test: all four wheels commanded to 10 RPM with
-     * approximately 20 PPR encoders and GPIO4 feedback deliberately absent. */
+     * approximately 20 PPR encoders and released inhibit input in the model. */
     assert(kv2_control_wheel_test(
-               &core, 0x0Fu, KV2_TEST_MODE_RPM, 0, 10.0f, 5000, false, 100) ==
+               &core, 0x0Fu, KV2_TEST_MODE_RPM, 0, 10.0f, 5000, 42, false, 100) ==
            KV2_TEST_REJECT_NONE);
 
     /* The four duty paths retain their 4%/tick slew, then reach the measured
      * per-wheel breakaway floors without a false stall during startup. */
     for (uint64_t ms = 110; ms <= 180; ms += 10) {
         sensor.stamp_us = ms * 1000ULL;
-        kv2_control_tick(&core, &sensor, ms);
+        tick_with_client(&core, &sensor, ms);
         assert(core.state == KV2_STATE_WHEEL_TEST);
         assert(core.fault_flags == 0u);
     }
@@ -365,7 +376,7 @@ static void test_low_speed_rpm_startup_and_sparse_regulation(void)
         sensor.encoder_count[i] = 1;
     }
     sensor.stamp_us = 450000ULL;
-    kv2_control_tick(&core, &sensor, 450);
+    tick_with_client(&core, &sensor, 450);
     assert(core.state == KV2_STATE_WHEEL_TEST);
     assert(core.fault_flags == 0u);
     for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
@@ -376,7 +387,7 @@ static void test_low_speed_rpm_startup_and_sparse_regulation(void)
         sensor.encoder_count[i] = 2;
     }
     sensor.stamp_us = 750000ULL;
-    kv2_control_tick(&core, &sensor, 750);
+    tick_with_client(&core, &sensor, 750);
     assert(core.state == KV2_STATE_WHEEL_TEST);
     assert(core.fault_flags == 0u);
     for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
@@ -391,18 +402,16 @@ static void test_low_speed_startup_deadline_and_running_stall(void)
     make_low_speed_cfg(&cfg);
     Kv2ControlCore core;
     kv2_control_init(&core, &cfg, true);
-    Kv2ControlSensorInput sensor = make_unconfigured_inhibit_sensor();
+    Kv2ControlSensorInput sensor = released_input();
 
-    /* At 12 RPM on RL, two counts are about 492 ms apart in aggregate.  The
-     * second count is intentionally delivered on the calculated startup
-     * deadline boundary.  Progress must be evaluated before the timeout. */
+    /* One count ends startup. A second count establishes the pulse period. */
     assert(kv2_control_wheel_test(
-               &core, 0x04u, KV2_TEST_MODE_RPM, 0, 12.0f, 3000, false, 100) ==
+               &core, 0x04u, KV2_TEST_MODE_RPM, 0, 12.0f, 3000, 42, false, 100) ==
            KV2_TEST_REJECT_NONE);
     uint64_t startup_anchor_ms = 0u;
     for (uint64_t ms = 110; ms <= 250; ms += 10) {
         sensor.stamp_us = ms * 1000ULL;
-        kv2_control_tick(&core, &sensor, ms);
+        tick_with_client(&core, &sensor, ms);
         if (core.stall_monitoring[KV2_WHEEL_RL]) {
             startup_anchor_ms = core.stall_anchor_ms[KV2_WHEEL_RL];
             break;
@@ -413,14 +422,14 @@ static void test_low_speed_startup_deadline_and_running_stall(void)
 
     sensor.encoder_count[KV2_WHEEL_RL] = 1;
     sensor.stamp_us = (startup_anchor_ms + 300u) * 1000ULL;
-    kv2_control_tick(&core, &sensor, startup_anchor_ms + 300u);
+    tick_with_client(&core, &sensor, startup_anchor_ms + 300u);
     assert(core.state == KV2_STATE_WHEEL_TEST);
     assert(core.fault_flags == 0u);
     assert(!core.rpm_outputs[KV2_WHEEL_RL].rpm_valid);
 
     sensor.encoder_count[KV2_WHEEL_RL] = 2;
     sensor.stamp_us = (startup_anchor_ms + 643u) * 1000ULL;
-    kv2_control_tick(&core, &sensor, startup_anchor_ms + 643u);
+    tick_with_client(&core, &sensor, startup_anchor_ms + 643u);
     assert(core.state == KV2_STATE_WHEEL_TEST);
     assert(core.fault_flags == 0u);
     assert(core.rpm_outputs[KV2_WHEEL_RL].rpm_valid);
@@ -430,10 +439,10 @@ static void test_low_speed_startup_deadline_and_running_stall(void)
      * 600 ms running timeout is restored; a genuinely frozen encoder still
      * faults at that bounded deadline. */
     sensor.stamp_us = (startup_anchor_ms + 1242u) * 1000ULL;
-    kv2_control_tick(&core, &sensor, startup_anchor_ms + 1242u);
+    tick_with_client(&core, &sensor, startup_anchor_ms + 1242u);
     assert(core.state == KV2_STATE_WHEEL_TEST);
     sensor.stamp_us = (startup_anchor_ms + 1243u) * 1000ULL;
-    kv2_control_tick(&core, &sensor, startup_anchor_ms + 1243u);
+    tick_with_client(&core, &sensor, startup_anchor_ms + 1243u);
     assert(core.state == KV2_STATE_FAULT);
     assert((core.fault_flags & KV2_FAULT_STALL_RL) != 0u);
 }
@@ -444,13 +453,13 @@ static void test_repeated_low_speed_rpm_tests(void)
     make_low_speed_cfg(&cfg);
     Kv2ControlCore core;
     kv2_control_init(&core, &cfg, true);
-    Kv2ControlSensorInput sensor = make_unconfigured_inhibit_sensor();
+    Kv2ControlSensorInput sensor = released_input();
 
     /* Run two tests through the same core instance.  The second test starts
      * from the continuing encoder counter and must not inherit a stale RPM
      * period from the first test. */
     assert(kv2_control_wheel_test(
-               &core, 0x0Fu, KV2_TEST_MODE_RPM, 0, 10.0f, 1000, false, 100) ==
+               &core, 0x0Fu, KV2_TEST_MODE_RPM, 0, 10.0f, 1000, 42, false, 100) ==
            KV2_TEST_REJECT_NONE);
     for (uint64_t ms = 110; ms <= 1100; ms += 10) {
         if (ms >= 450u) {
@@ -464,13 +473,13 @@ static void test_repeated_low_speed_rpm_tests(void)
             }
         }
         sensor.stamp_us = ms * 1000ULL;
-        kv2_control_tick(&core, &sensor, ms);
+        tick_with_client(&core, &sensor, ms);
     }
     assert(core.state == KV2_STATE_DISARMED);
     assert(core.wheel_test.last_result == KV2_TEST_RESULT_COMPLETED);
 
     assert(kv2_control_wheel_test(
-               &core, 0x0Fu, KV2_TEST_MODE_RPM, 0, 10.0f, 1000, false, 1300) ==
+               &core, 0x0Fu, KV2_TEST_MODE_RPM, 0, 10.0f, 1000, 42, false, 1300) ==
            KV2_TEST_REJECT_NONE);
     for (uint64_t ms = 1300; ms <= 2300; ms += 10) {
         if (ms >= 1650u) {
@@ -484,7 +493,7 @@ static void test_repeated_low_speed_rpm_tests(void)
             }
         }
         sensor.stamp_us = ms * 1000ULL;
-        kv2_control_tick(&core, &sensor, ms);
+        tick_with_client(&core, &sensor, ms);
         assert(core.fault_flags == 0u);
         if (ms == 1650u) {
             assert(!core.rpm_outputs[KV2_WHEEL_FL].rpm_valid);
@@ -503,19 +512,19 @@ static void test_low_speed_genuine_stall_still_faults(void)
     make_low_speed_cfg(&cfg);
     Kv2ControlCore core;
     kv2_control_init(&core, &cfg, true);
-    Kv2ControlSensorInput sensor = make_unconfigured_inhibit_sensor();
+    Kv2ControlSensorInput sensor = released_input();
 
     assert(kv2_control_wheel_test(
-               &core, 0x08u, KV2_TEST_MODE_RPM, 0, 10.0f, 5000, false, 100) ==
+               &core, 0x08u, KV2_TEST_MODE_RPM, 0, 10.0f, 5000, 42, false, 100) ==
            KV2_TEST_REJECT_NONE);
 
     bool fault_seen = false;
     for (uint64_t ms = 110; ms <= 1000; ms += 10) {
         sensor.stamp_us = ms * 1000ULL;
-        kv2_control_tick(&core, &sensor, ms);
-        if (ms == 800) {
+        tick_with_client(&core, &sensor, ms);
+        if (ms == 700) {
             /* The sparse-pulse allowance must not be shorter than the
-             * measured two-pulse budget plus startup margin. */
+             * configured first-pulse window. */
             assert(core.state != KV2_STATE_FAULT);
         }
         if (core.state == KV2_STATE_FAULT) {
@@ -541,10 +550,10 @@ static void test_recorded_rpm12_slow_progress_and_bounded_loss_of_motion(void)
     make_low_speed_cfg(&cfg);
     Kv2ControlCore core;
     kv2_control_init(&core, &cfg, true);
-    Kv2ControlSensorInput sensor = make_unconfigured_inhibit_sensor();
+    Kv2ControlSensorInput sensor = released_input();
 
     assert(kv2_control_wheel_test(
-               &core, 0x0Fu, KV2_TEST_MODE_RPM, 0, 12.0f, 3000, false, 100) ==
+               &core, 0x0Fu, KV2_TEST_MODE_RPM, 0, 12.0f, 3000, 42, false, 100) ==
            KV2_TEST_REJECT_NONE);
 
     /* Normalized replay of rpm_12_estimator_fixed.log.  The fault recording
@@ -584,7 +593,7 @@ static void test_recorded_rpm12_slow_progress_and_bounded_loss_of_motion(void)
         }
 
         sensor.stamp_us = ms * 1000ULL;
-        kv2_control_tick(&core, &sensor, ms);
+        tick_with_client(&core, &sensor, ms);
         assert(core.state == KV2_STATE_WHEEL_TEST);
         assert(core.fault_flags == 0u);
     }
@@ -605,7 +614,7 @@ static void test_recorded_rpm12_slow_progress_and_bounded_loss_of_motion(void)
      * snapshot retaining the duty and measured-RPM state at the fault. */
     for (uint64_t ms = 1360; ms <= 1700; ms += KV2_CONTROL_PERIOD_MS) {
         sensor.stamp_us = ms * 1000ULL;
-        kv2_control_tick(&core, &sensor, ms);
+        tick_with_client(&core, &sensor, ms);
         if (core.state == KV2_STATE_FAULT) {
             break;
         }
@@ -632,7 +641,7 @@ static void test_repeated_low_speed_targets_converge(void)
         make_low_speed_cfg(&cfg);
         Kv2ControlCore core;
         kv2_control_init(&core, &cfg, true);
-        Kv2ControlSensorInput sensor = make_unconfigured_inhibit_sensor();
+        Kv2ControlSensorInput sensor = released_input();
         int64_t count = 0;
 
         for (int repetition = 0; repetition < 2; ++repetition) {
@@ -641,7 +650,7 @@ static void test_repeated_low_speed_targets_converge(void)
             const uint64_t first_pulse_ms = start_ms + 300u;
             const uint64_t pulse_period_ms = periods_ms[target_index];
             assert(kv2_control_wheel_test(
-                       &core, 0x0Fu, KV2_TEST_MODE_RPM, 0, targets[target_index], 1000, false,
+                       &core, 0x0Fu, KV2_TEST_MODE_RPM, 0, targets[target_index], 1000, 42, false,
                        start_ms) == KV2_TEST_REJECT_NONE);
 
             bool saw_valid_rpm = false;
@@ -656,7 +665,7 @@ static void test_repeated_low_speed_targets_converge(void)
                     }
                 }
                 sensor.stamp_us = ms * 1000ULL;
-                kv2_control_tick(&core, &sensor, ms);
+                tick_with_client(&core, &sensor, ms);
                 if (ms < deadline_ms && core.state == KV2_STATE_WHEEL_TEST) {
                     for (int wheel = 0; wheel < KV2_WHEEL_COUNT; ++wheel) {
                         /* A stationary zero-RPM sample before the first pulse
@@ -690,10 +699,10 @@ static void test_low_speed_valid_rpm_can_leave_startup_floor(void)
     make_low_speed_cfg(&cfg);
     Kv2ControlCore core;
     kv2_control_init(&core, &cfg, true);
-    Kv2ControlSensorInput sensor = make_unconfigured_inhibit_sensor();
+    Kv2ControlSensorInput sensor = released_input();
 
     assert(kv2_control_wheel_test(
-               &core, 0x01u, KV2_TEST_MODE_RPM, 0, 12.0f, 3000, false, 100) ==
+               &core, 0x01u, KV2_TEST_MODE_RPM, 0, 12.0f, 3000, 42, false, 100) ==
            KV2_TEST_REJECT_NONE);
 
     /* Establish a valid reciprocal-period estimate at 30 RPM, well above the
@@ -701,21 +710,21 @@ static void test_low_speed_valid_rpm_can_leave_startup_floor(void)
      * corrected startup-only clamp must let the PI output move below it. */
     for (uint64_t ms = 110; ms <= 390; ms += KV2_CONTROL_PERIOD_MS) {
         sensor.stamp_us = ms * 1000ULL;
-        kv2_control_tick(&core, &sensor, ms);
+        tick_with_client(&core, &sensor, ms);
     }
     sensor.encoder_count[KV2_WHEEL_FL] = 1;
     sensor.stamp_us = 400000ULL;
-    kv2_control_tick(&core, &sensor, 400);
+    tick_with_client(&core, &sensor, 400);
     sensor.encoder_count[KV2_WHEEL_FL] = 2;
     sensor.stamp_us = 500000ULL;
-    kv2_control_tick(&core, &sensor, 500);
+    tick_with_client(&core, &sensor, 500);
     assert(core.rpm_outputs[KV2_WHEEL_FL].rpm_valid);
     assert(fabsf(core.rpm_outputs[KV2_WHEEL_FL].measured_rpm - 30.15f) < 0.2f);
     assert(!core.stall_startup[KV2_WHEEL_FL]);
 
     for (uint64_t ms = 510; ms <= 700; ms += KV2_CONTROL_PERIOD_MS) {
         sensor.stamp_us = ms * 1000ULL;
-        kv2_control_tick(&core, &sensor, ms);
+        tick_with_client(&core, &sensor, ms);
     }
     assert(core.applied_duty_pct[KV2_WHEEL_FL] < KV2_RPM_STARTUP_DUTY_FL_PCT);
     assert(core.state == KV2_STATE_WHEEL_TEST);
@@ -737,7 +746,7 @@ static void test_wheel_test_and_agent_loss(void)
     };
 
     /* Single wheel FL test for 100ms */
-    assert(kv2_control_wheel_test(&core, 0x01u, KV2_TEST_MODE_DUTY, 20, 0.0f, 100, false, 100) ==
+    assert(kv2_control_wheel_test(&core, 0x01u, KV2_TEST_MODE_DUTY, 20, 0.0f, 100, 42, false, 100) ==
            KV2_TEST_REJECT_NONE);
     assert(core.state == KV2_STATE_WHEEL_TEST);
     for (int t = 1; t <= 9; ++t) {
@@ -760,149 +769,171 @@ static void test_wheel_test_and_agent_loss(void)
            KV2_ARM_REJECT_STOP_LATCHED);
 }
 
-static void test_unconfigured_inhibit_unknown_is_only_allowed_for_wheel_test(void)
+static void test_motion_bounds(void)
 {
     Kv2Config cfg;
-    make_calibrated_cfg(&cfg);
-    cfg.max_duty_pct = 35;
-
-    Kv2ControlSensorInput sin = {
-        .stamp_us = 100000ULL,
-        .encoder_count = {0, 0, 0, 0},
-        .encoder_valid = {true, true, true, true},
-        .physical_inhibit = KV2_INHIBIT_UNKNOWN,
-        .physical_inhibit_configured = false,
-    };
-
-    /* This reproduces the observed 40% ALL failure: GPIO4 is deliberately
-     * disabled, so the finite supervised test sees truthful UNKNOWN but must
-     * not turn that into FAULT_INHIBIT_TRIP. */
+    make_low_speed_cfg(&cfg);
+    cfg.generation = 5;
+    Kv2ConfigBlob blob;
+    kv2_config_to_blob(&cfg, &blob);
+    blob.reserved_v1 = 2;
+    blob.crc32 = kv2_crc32(&blob, offsetof(Kv2ConfigBlob, crc32));
+    assert(kv2_config_from_blob(&blob, &cfg));
+    kv2_config_to_blob(&cfg, &blob);
+    assert(blob.reserved_v1 == 0);
+    cfg.max_duty_pct = 36;
+    assert(!kv2_config_validate(&cfg));
+    cfg.max_duty_pct = 25;
+    cfg.watchdog_ms = 301;
+    assert(!kv2_config_validate(&cfg));
+    cfg.watchdog_ms = 200;
+    cfg.reversal_deadtime_ms = 79;
+    assert(!kv2_config_validate(&cfg));
+    cfg.reversal_deadtime_ms = 100;
+    cfg.stall_timeout_ms = 601;
+    assert(!kv2_config_validate(&cfg));
+    cfg.stall_timeout_ms = 400;
+    assert(kv2_config_validate(&cfg));
     Kv2ControlCore core;
     kv2_control_init(&core, &cfg, true);
-    assert(kv2_control_wheel_test(
-               &core, 0x0Fu, KV2_TEST_MODE_DUTY, 40, 0.0f, 100, false, 100) ==
-           KV2_TEST_REJECT_NONE);
-    sin.stamp_us = 110000ULL;
-    kv2_control_tick(&core, &sin, 110);
-    assert(core.state == KV2_STATE_WHEEL_TEST);
-    assert(core.fault_flags == 0u);
-    for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
-        assert(core.applied_duty_pct[i] == 40);
-    }
-    sin.stamp_us = 200000ULL;
-    kv2_control_tick(&core, &sin, 200);
-    assert(core.state == KV2_STATE_DISARMED);
-    assert(core.wheel_test.last_result == KV2_TEST_RESULT_COMPLETED);
-    assert(kv2_control_all_zero_applied(&core));
-
-    /* An unconfigured input must not grant authority merely because a caller
-     * supplied the RELEASED_RUN enum; that would falsely verify the circuit. */
-    sin.physical_inhibit = KV2_INHIBIT_RELEASED_RUN;
-    kv2_control_init(&core, &cfg, true);
-    assert(kv2_control_wheel_test(
-               &core, 0x0Fu, KV2_TEST_MODE_DUTY, 40, 0.0f, 100, false, 100) ==
-           KV2_TEST_REJECT_NONE);
-    kv2_control_tick(&core, &sin, 110);
-    assert(core.state == KV2_STATE_FAULT);
-    assert((core.fault_flags & KV2_FAULT_INHIBIT_TRIP) != 0u);
-    assert(kv2_control_all_zero_applied(&core));
-
-    /* The same unconfigured UNKNOWN remains fail-closed for normal manual
-     * authority; this exception is not a general inhibit bypass. */
-    sin.physical_inhibit = KV2_INHIBIT_UNKNOWN;
-    kv2_control_init(&core, &cfg, true);
     assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH,
-                           900, 1, 35, 60.0f, 100) == KV2_ARM_REJECT_NONE);
-    kv2_control_tick(&core, &sin, 110);
-    assert(core.state == KV2_STATE_FAULT);
-    assert((core.fault_flags & KV2_FAULT_INHIBIT_TRIP) != 0u);
-    assert(kv2_control_all_zero_applied(&core));
-
-    /* Configured feedback UNKNOWN is also a real inhibit fault during a
-     * wheel test, covering GPIO4 initialization/read failure behavior. */
-    sin.physical_inhibit_configured = true;
-    kv2_control_init(&core, &cfg, true);
-    assert(kv2_control_wheel_test(
-               &core, 0x0Fu, KV2_TEST_MODE_DUTY, 40, 0.0f, 100, false, 100) ==
-           KV2_TEST_REJECT_NONE);
-    kv2_control_tick(&core, &sin, 110);
-    assert(core.state == KV2_STATE_FAULT);
-    assert((core.fault_flags & KV2_FAULT_INHIBIT_TRIP) != 0u);
+                           1, cfg.revision, 26, 60, 0) == KV2_ARM_REJECT_INVALID_LIMITS);
+    for (int sign = -1; sign <= 1; sign += 2) {
+        for (int duty = 26; duty <= 100; ++duty) {
+            assert(kv2_control_wheel_test(&core, 15, KV2_TEST_MODE_DUTY, sign * duty, 0,
+                                           1000, 42, false, 0) == KV2_TEST_REJECT_INVALID_ARGS);
+        }
+    }
+    assert(kv2_control_wheel_test(&core, 15, KV2_TEST_MODE_DUTY, -25, 0, 1000, 42, false, 0) == 0);
+    Kv2ControlSensorInput in = released_input();
+    for (int t = 10; t <= 100; t += 10) {
+        in.stamp_us = t * 1000;
+        kv2_control_tick(&core, &in, t);
+    }
+    for (int i = 0; i < 4; ++i) assert(core.applied_duty_pct[i] == -25);
+    assert(!kv2_control_test_keepalive(&core, 41, 1, 110));
+    assert(kv2_control_test_keepalive(&core, 42, 1, 120));
+    assert(!kv2_control_test_keepalive(&core, 42, 1, 150));
+    assert(!kv2_control_test_keepalive(&core, 42, 2, 320));
+    in.stamp_us = 320000;
+    kv2_control_tick(&core, &in, 320);
+    assert(core.fault_flags & KV2_FAULT_WATCHDOG);
+    assert(core.wheel_test.last_result == KV2_TEST_RESULT_FAULTED);
     assert(kv2_control_all_zero_applied(&core));
 }
 
-static void test_bench_wheel_test_full_duty_range_and_all(void)
+static void test_first_pulse_only(void)
 {
-    const int16_t duties[] = {0, 35, 50, 80, 90, 100};
-    Kv2ControlSensorInput sin = {
-        .stamp_us = 100000ULL,
-        .encoder_count = {0, 0, 0, 0},
-        .encoder_valid = {true, true, true, true},
-        .physical_inhibit = KV2_INHIBIT_RELEASED_RUN,
-        .physical_inhibit_configured = true,
-    };
-
-    /* The persisted operating profile remains 35%, but the explicit finite
-     * bench-test service must accept and directly apply the full PWM range. */
-    for (size_t n = 0; n < sizeof(duties) / sizeof(duties[0]); ++n) {
-        Kv2Config cfg;
-        make_calibrated_cfg(&cfg);
-        cfg.max_duty_pct = 35;
-        Kv2ControlCore core;
-        kv2_control_init(&core, &cfg, true);
-
-        assert(kv2_control_wheel_test(
-                   &core, 0x01u, KV2_TEST_MODE_DUTY, duties[n], 0.0f, 100, false, 100) ==
-               KV2_TEST_REJECT_NONE);
-        assert(core.requested_duty_pct[KV2_WHEEL_FL] == duties[n]);
-        assert(core.requested_duty_pct[KV2_WHEEL_FR] == 0);
-        assert(core.requested_duty_pct[KV2_WHEEL_RL] == 0);
-        assert(core.requested_duty_pct[KV2_WHEEL_RR] == 0);
-
-        sin.stamp_us = 110000ULL;
-        kv2_control_tick(&core, &sin, 110);
-        assert(core.applied_duty_pct[KV2_WHEEL_FL] == duties[n]);
-        assert(core.applied_duty_pct[KV2_WHEEL_FR] == 0);
-        assert(core.applied_duty_pct[KV2_WHEEL_RL] == 0);
-        assert(core.applied_duty_pct[KV2_WHEEL_RR] == 0);
-    }
-
-    /* Reverse duty remains supported, while a value outside the explicit
-     * signed PWM range is rejected before the test becomes active. */
     Kv2Config cfg;
-    make_calibrated_cfg(&cfg);
-    cfg.max_duty_pct = 35;
+    make_low_speed_cfg(&cfg);
     Kv2ControlCore core;
+    Kv2ControlSensorInput in = released_input();
     kv2_control_init(&core, &cfg, true);
-    assert(kv2_control_wheel_test(
-               &core, 0x01u, KV2_TEST_MODE_DUTY, -90, 0.0f, 100, false, 100) ==
-           KV2_TEST_REJECT_NONE);
-    sin.stamp_us = 110000ULL;
-    kv2_control_tick(&core, &sin, 110);
-    assert(core.applied_duty_pct[KV2_WHEEL_FL] == -90);
+    assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_RPM, 0, 3, 3000, 42, false, 0) == 0);
+    in.stamp_us = 10000;
+    tick_with_client(&core, &in, 10);
+    assert(core.startup_window_ms[0] == 1156);
+    in.encoder_count[0] = 1;
+    in.stamp_us = 900000;
+    tick_with_client(&core, &in, 900);
+    assert(!core.stall_startup[0] && !core.fault_flags);
+    in.stamp_us = 1500000;
+    tick_with_client(&core, &in, 1500);
+    assert(core.fault_flags & KV2_FAULT_STALL_FL);
+    cfg.encoder_ppr[0] = 1;
+    kv2_control_init(&core, &cfg, true);
+    assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_RPM, 0, 1, 5000, 42, false, 0) == 0);
+    in.stamp_us = 10000;
+    tick_with_client(&core, &in, 10);
+    assert(core.startup_window_ms[0] == 5000);
+}
 
-    kv2_control_init(&core, &cfg, true);
-    assert(kv2_control_wheel_test(
-               &core, 0x01u, KV2_TEST_MODE_DUTY, 101, 0.0f, 100, false, 100) ==
-           KV2_TEST_REJECT_INVALID_ARGS);
-    assert(core.state == KV2_STATE_DISARMED);
-    assert(kv2_control_wheel_test(
-               &core, 0x01u, KV2_TEST_MODE_DUTY, -101, 0.0f, 100, false, 100) ==
-           KV2_TEST_REJECT_INVALID_ARGS);
-
-    /* ALL must populate and apply the requested duty to every wheel, even
-     * though the normal profile is still limited to 35%. */
-    kv2_control_init(&core, &cfg, true);
-    assert(kv2_control_wheel_test(
-               &core, 0x0Fu, KV2_TEST_MODE_DUTY, 90, 0.0f, 100, false, 100) ==
-           KV2_TEST_REJECT_NONE);
-    for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
-        assert(core.requested_duty_pct[i] == 90);
+static void test_finite_boundaries(void)
+{
+    Kv2Config cfg;
+    make_low_speed_cfg(&cfg);
+    Kv2ControlCore core;
+    for (int sign = -1; sign <= 1; sign += 2) {
+        Kv2ControlSensorInput in = released_input();
+        kv2_control_init(&core, &cfg, true);
+        assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_DUTY, sign * 36, 0,
+                                       1000, 42, false, 0) == KV2_TEST_REJECT_INVALID_ARGS);
+        assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_DUTY, sign * 35, 0,
+                                       1000, 42, false, 0) == 0);
+        for (int ms = 10; ms <= 290; ms += 10) {
+            in.stamp_us = ms * 1000;
+            kv2_control_tick(&core, &in, ms);
+        }
+        kv2_control_tick(&core, &in, 299);
+        assert(core.applied_duty_pct[0] == sign * 35);
+        assert(!kv2_control_test_keepalive(&core, 42, 1, 300));
+        kv2_control_tick(&core, &in, 300);
+        assert(core.fault_flags == KV2_FAULT_WATCHDOG && kv2_control_all_zero_applied(&core));
+        assert(!kv2_control_test_keepalive(&core, 42, 2, 301));
     }
-    sin.stamp_us = 110000ULL;
-    kv2_control_tick(&core, &sin, 110);
-    for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
-        assert(core.applied_duty_pct[i] == 90);
+    for (int reason = 0; reason < 3; ++reason) {
+        kv2_control_init(&core, &cfg, true);
+        Kv2ControlSensorInput in = released_input();
+        assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_DUTY, 5, 0, 1000, 42, false, 100) == 0);
+        kv2_control_tick(&core, &in, 100);
+        assert(core.applied_duty_pct[0] > 0);
+        if (reason == 0) {
+            kv2_control_on_agent_lost(&core, 110);
+            assert(core.state == KV2_STATE_STOP_LATCHED);
+        } else if (reason == 1) {
+            kv2_control_tick(&core, NULL, 110);
+            assert(core.fault_flags & KV2_FAULT_INHIBIT_TRIP);
+        } else {
+            tick_with_client(&core, &in, 400);
+            assert(core.fault_flags & KV2_FAULT_ENCODER_HW);
+        }
+        assert(kv2_control_all_zero_applied(&core));
+        assert(!kv2_control_test_keepalive(&core, 42, 10, 410));
+    }
+}
+
+static void test_all_output_paths(void)
+{
+    Kv2Config cfg;
+    make_low_speed_cfg(&cfg);
+    for (int mode = 0; mode < 4; ++mode) {
+        for (int failure = 0; failure < 5; ++failure) {
+            Kv2ControlCore core;
+            kv2_control_init(&core, &cfg, true);
+            Kv2ControlSensorInput in = released_input();
+            const bool rpm = mode & 1;
+            const bool finite = mode >= 2;
+            const int16_t duty[4] = {1, 0, 0, 0};
+            const float targets[4] = {12, 0, 0, 0};
+            if (finite) {
+                assert(kv2_control_wheel_test(&core, 1, rpm ? KV2_TEST_MODE_RPM : KV2_TEST_MODE_DUTY,
+                                               1, 12, 2000, 42, false, 0) == 0);
+            } else {
+                assert(kv2_control_arm(&core, rpm ? KV2_ARM_AUTONOMY_RPM : KV2_ARM_BENCH_DUTY,
+                                       KV2_OWNER_CALIBRATION, 42, cfg.revision, 35, 75, 0) == 0);
+            }
+            if (failure == 0) in.physical_inhibit_configured = false;
+            if (failure == 1) in.physical_inhibit = KV2_INHIBIT_UNKNOWN;
+            if (failure == 2) in.physical_inhibit = KV2_INHIBIT_ASSERTED_STOP;
+            for (int t = 10; t <= 610; t += 10) {
+                if (!finite) {
+                    assert(kv2_control_accept_command(&core, 42, t, 300,
+                           rpm ? KV2_CMD_VELOCITY_RPM : KV2_CMD_BENCH_DUTY,
+                           KV2_OWNER_CALIBRATION, duty, targets, t));
+                }
+                if (failure == 3 && t == 200) in.encoder_valid[0] = false;
+                in.stamp_us = t * 1000;
+                tick_with_client(&core, &in, t);
+                if (core.state == KV2_STATE_FAULT) {
+                    assert(t == (failure < 3 ? 10 : failure == 3 ? 200 : 610));
+                    break;
+                }
+                assert(core.applied_duty_pct[0] > 0 && core.applied_duty_pct[0] <= 35);
+            }
+            assert(core.fault_flags & (failure < 3 ? KV2_FAULT_INHIBIT_TRIP :
+                                       failure == 3 ? KV2_FAULT_ENCODER_HW : KV2_FAULT_STALL_FL));
+            assert(kv2_control_all_zero_applied(&core));
+        }
     }
 }
 
@@ -920,8 +951,10 @@ int main(void)
     test_repeated_low_speed_targets_converge();
     test_low_speed_valid_rpm_can_leave_startup_floor();
     test_wheel_test_and_agent_loss();
-    test_unconfigured_inhibit_unknown_is_only_allowed_for_wheel_test();
-    test_bench_wheel_test_full_duty_range_and_all();
+    test_motion_bounds();
+    test_first_pulse_only();
+    test_finite_boundaries();
+    test_all_output_paths();
     puts("PASS: all firmware core C control/estimator/PID/NVS-codec/safety tests");
     return 0;
 }

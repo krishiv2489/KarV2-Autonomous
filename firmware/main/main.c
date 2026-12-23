@@ -105,11 +105,13 @@ static void motor_task(void *arg)
         if (!kv2_sensors_get_snapshot(&g_sensors, &sens)) {
             memset(&sens, 0, sizeof(sens));
         }
+        /* Serialize the sampled decision and LEDC write with STOP and service callbacks. */
+        lock_ctrl();
         const uint8_t inhibit = kv2_motor_hw_read_inhibit();
         const uint64_t t_ms = now_ms();
 
         Kv2ControlSensorInput cin = {
-            .stamp_us = sens.stamp_us > 0u ? sens.stamp_us : (t_ms * 1000ULL),
+            .stamp_us = sens.stamp_us,
             .physical_inhibit = inhibit,
 #ifdef CONFIG_KARV2_INHIBIT_GPIO_ENABLED
             .physical_inhibit_configured = true,
@@ -127,7 +129,6 @@ static void motor_task(void *arg)
         bool should_apply = false;
         bool is_faulted = false;
 
-        lock_ctrl();
         kv2_control_tick(&g_control, &cin, t_ms);
         memcpy(target_duty, g_control.applied_duty_pct, sizeof(target_duty));
         memcpy(invert, g_control.config.motor_invert, sizeof(invert));
@@ -139,23 +140,18 @@ static void motor_task(void *arg)
             (is_faulted && prev_active)) {
             should_apply = true;
         }
-        unlock_ctrl();
 
         if (should_apply) {
             if (is_faulted) {
                 if (!kv2_motor_hw_force_zero()) {
-                    lock_ctrl();
                     kv2_control_latch_fault(&g_control, KV2_FAULT_PWM_WRITE, now_ms());
-                    unlock_ctrl();
                 }
                 memset(prev_duty, 0, sizeof(prev_duty));
                 prev_active = false;
             } else if (!kv2_motor_hw_apply(target_duty, invert)) {
                 (void)kv2_motor_hw_force_zero();
-                lock_ctrl();
                 g_control.motor_output_ready = false;
                 kv2_control_latch_fault(&g_control, KV2_FAULT_PWM_WRITE, now_ms());
-                unlock_ctrl();
                 memset(prev_duty, 0, sizeof(prev_duty));
                 prev_active = false;
             } else {
@@ -164,6 +160,7 @@ static void motor_task(void *arg)
             }
         }
 
+        unlock_ctrl();
         vTaskDelayUntil(&last_wake, period_ticks > 0 ? period_ticks : 1);
     }
 }
@@ -198,7 +195,7 @@ static void on_arm_service(const void *req_ptr, void *res_ptr)
 
     lock_ctrl();
     Kv2ArmReject rej;
-    if (g_config_busy) {
+    if (g_config_busy || kv2_motor_hw_read_inhibit() != KV2_INHIBIT_RELEASED_RUN) {
         rej = KV2_ARM_REJECT_MOTOR_HW_NOT_READY;
     } else {
         rej = kv2_control_arm(
@@ -267,7 +264,6 @@ static void fill_cfg_response(karv2_interfaces__srv__McuConfig_Response *res,
     res->watchdog_ms = cfg->watchdog_ms;
     res->reversal_deadtime_ms = cfg->reversal_deadtime_ms;
     res->stall_timeout_ms = cfg->stall_timeout_ms;
-    res->stall_min_delta_counts = cfg->stall_min_delta_counts;
 }
 
 static void on_config_service(const void *req_ptr, void *res_ptr)
@@ -334,7 +330,6 @@ static void on_config_service(const void *req_ptr, void *res_ptr)
         candidate.watchdog_ms = req->watchdog_ms;
         candidate.reversal_deadtime_ms = req->reversal_deadtime_ms;
         candidate.stall_timeout_ms = req->stall_timeout_ms;
-        candidate.stall_min_delta_counts = req->stall_min_delta_counts;
         if (req->operation == karv2_interfaces__srv__McuConfig_Request__OP_COMMIT_NVS) {
             candidate.generation = previous.generation + 1u;
         }
@@ -384,8 +379,11 @@ static void on_wheel_test_service(const void *req_ptr, void *res_ptr)
 
     lock_ctrl();
     Kv2WheelTestReject rej;
-    if (g_config_busy && !req->cancel) {
+    if (!req->cancel && (g_config_busy || kv2_motor_hw_read_inhibit() != KV2_INHIBIT_RELEASED_RUN)) {
         rej = KV2_TEST_REJECT_MOTOR_HW_NOT_READY;
+    } else if (!req->cancel && req->keepalive_seq != 0) {
+        rej = kv2_control_test_keepalive(&g_control, req->session_id, req->keepalive_seq, now_ms())
+                  ? KV2_TEST_REJECT_NONE : KV2_TEST_REJECT_INVALID_ARGS;
     } else {
         rej = kv2_control_wheel_test(
             &g_control,
@@ -394,6 +392,7 @@ static void on_wheel_test_service(const void *req_ptr, void *res_ptr)
             req->duty_pct,
             req->target_rpm,
             req->duration_ms,
+            req->session_id,
             req->cancel,
             now_ms());
     }

@@ -45,9 +45,9 @@ def _bench_duty_arg(value: str) -> int:
     try:
         duty = int(value)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError("bench duty must be an integer from -100 to 100") from exc
-    if duty < -100 or duty > 100:
-        raise argparse.ArgumentTypeError("bench duty must be between -100 and 100 percent")
+        raise argparse.ArgumentTypeError("bench duty must be an integer from -35 to 35") from exc
+    if duty < -35 or duty > 35:
+        raise argparse.ArgumentTypeError("bench duty must be between -35 and 35 percent")
     return duty
 
 
@@ -297,7 +297,6 @@ def _config_matches_profile(response: Any, raw_profile: dict[str, Any]) -> bool:
         and int(response.watchdog_ms) == int(mcu["watchdog_ms"]["value"])
         and int(response.reversal_deadtime_ms) == int(mcu["reversal_deadtime_ms"]["value"])
         and int(response.stall_timeout_ms) == int(mcu["stall_timeout_ms"]["value"])
-        and int(response.stall_min_delta_counts) == int(mcu["stall_min_delta_counts"]["value"])
     )
 
 
@@ -608,6 +607,12 @@ def _cmd_motor_test(args: argparse.Namespace) -> int:
             )
             return 1
 
+        if baseline_status.physical_inhibit != WheelState.INHIBIT_RELEASED_RUN:
+            print("ERROR: motor-test requires released GPIO4 feedback.", file=sys.stderr)
+            return 1
+        if args.rpm is None and abs(args.duty) > min(35, baseline_status.max_duty_pct):
+            print("ERROR: duty exceeds active MCU ceiling.", file=sys.stderr)
+            return 1
         start_counts = [int(x) for x in baseline.encoder_count]
         expected_boot_id = int(baseline.boot_id)
         request_status_stamp_us = int(baseline_status.mcu_stamp_us)
@@ -735,7 +740,6 @@ def _sync_profile_to_mcu(cli, raw_profile: dict[str, Any]) -> bool:
         watchdog_ms=int(raw_profile["mcu"]["watchdog_ms"]["value"]),
         reversal_deadtime_ms=int(raw_profile["mcu"]["reversal_deadtime_ms"]["value"]),
         stall_timeout_ms=int(raw_profile["mcu"]["stall_timeout_ms"]["value"]),
-        stall_min_delta_counts=int(raw_profile["mcu"]["stall_min_delta_counts"]["value"]),
     )
     res = cli.write_mcu_config(req)
     if res is None or not res.accepted or not res.persisted:

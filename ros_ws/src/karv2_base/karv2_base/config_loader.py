@@ -77,7 +77,6 @@ class RobotProfileSummary:
     watchdog_ms: int
     reversal_deadtime_ms: int
     stall_timeout_ms: int
-    stall_min_delta_counts: int
     wheel_diameter_m: float
     wheelbase_m: float
     track_width_m: float
@@ -127,14 +126,17 @@ def load_and_validate_robot_profile(path: Path) -> tuple[dict[str, Any], RobotPr
         raise ProfileValidationError(f"Unsupported mcu.baudrate={baud}")
 
     wd_ms = int(_validate_bounded_scalar(mcu.get("watchdog_ms"), "mcu.watchdog_ms", allow_int=True))
-    if wd_ms > 350:
-        raise ProfileValidationError("mcu.watchdog_ms hard limit is <= 350 ms")
+    if not 50 <= wd_ms <= 300:
+        raise ProfileValidationError("mcu.watchdog_ms must be 50–300 ms")
     rev_ms = int(_validate_bounded_scalar(mcu.get("reversal_deadtime_ms"), "mcu.reversal_deadtime_ms", allow_int=True))
-    if rev_ms < 80:
-        raise ProfileValidationError("mcu.reversal_deadtime_ms hard limit is >= 80 ms")
+    if not 80 <= rev_ms <= 1000:
+        raise ProfileValidationError("mcu.reversal_deadtime_ms must be 80–1000 ms")
     stall_ms = int(_validate_bounded_scalar(mcu.get("stall_timeout_ms"), "mcu.stall_timeout_ms", allow_int=True))
-    stall_cnt = int(_validate_bounded_scalar(mcu.get("stall_min_delta_counts"), "mcu.stall_min_delta_counts", allow_int=True))
     max_duty = int(_validate_bounded_scalar(mcu.get("max_duty_pct"), "mcu.max_duty_pct", allow_int=True))
+    if not 150 <= stall_ms <= 600:
+        raise ProfileValidationError("mcu.stall_timeout_ms must be 150–600 ms")
+    if not 1 <= max_duty <= 35:
+        raise ProfileValidationError("mcu.max_duty_pct must be 1–35")
     max_rpm = float(_validate_bounded_scalar(mcu.get("max_rpm"), "mcu.max_rpm"))
 
     wheels = raw["wheels"]
@@ -227,7 +229,6 @@ def load_and_validate_robot_profile(path: Path) -> tuple[dict[str, Any], RobotPr
         watchdog_ms=wd_ms,
         reversal_deadtime_ms=rev_ms,
         stall_timeout_ms=stall_ms,
-        stall_min_delta_counts=stall_cnt,
         wheel_diameter_m=wheel_d,
         wheelbase_m=wheelbase,
         track_width_m=track,
