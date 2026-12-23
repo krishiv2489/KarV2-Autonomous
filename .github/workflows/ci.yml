@@ -29,6 +29,25 @@ jobs:
             -lm -o "$RUNNER_TEMP/karv2-core"
           "$RUNNER_TEMP/karv2-core"
 
+  firmware:
+    name: ESP32 build only (ESP-IDF 5.5.7 + micro-ROS Jazzy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      KARV2_IDF_IMAGE: espressif/idf:v5.5.7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the pinned component and shared interfaces without a device
+        run: |
+          test firmware/extra_ros_packages/karv2_interfaces -ef ros_ws/src/karv2_interfaces
+          unset IDF_PATH ROS_DISTRO AMENT_PREFIX_PATH
+          bash scripts/build_all.sh --mode firmware
+          test -s firmware/build/karv2_autonomous_mcu.bin
+          test -s firmware/components/micro_ros_espidf_component/libmicroros.a
+          grep -Fm1 karv2_interfaces firmware/build/karv2_autonomous_mcu.map
+
   jazzy:
     name: Jazzy colcon and manual web
     runs-on: ubuntu-24.04
@@ -59,7 +78,7 @@ jobs:
         run: |
           source /opt/ros/jazzy/setup.bash
           colcon build --parallel-workers 2 --event-handlers console_direct+
-      - name: Run colcon tests without the arm and drive graph test
+      - name: Run colcon tests with the simulated drive case reserved for its own domain
         working-directory: ros_ws
         run: |
           source /opt/ros/jazzy/setup.bash
@@ -79,6 +98,16 @@ jobs:
         run: |
           source /opt/ros/jazzy/setup.bash
           colcon test-result --all --verbose
+          # Report leaf cases separately from the CTest suite wrappers.
+          python3 - <<'PYTHON'
+          import pathlib, xml.etree.ElementTree as ET
+          files = list(pathlib.Path('build').glob('*/pytest.xml'))
+          files += list(pathlib.Path('build').glob('*/test_results/**/*.xunit.xml'))
+          counts = {p: len(ET.parse(p).findall('.//testcase')) for p in files}
+          for path, count in sorted(counts.items()):
+              print(f'{path}: {count} cases')
+          print(f'Individual cases in colcon: {sum(counts.values())}')
+          PYTHON
       - name: Require manual web tests even if package discovery changes
         if: always()
         working-directory: ros_ws
@@ -86,3 +115,21 @@ jobs:
           source /opt/ros/jazzy/setup.bash
           source install/setup.bash
           python3 -m pytest -v src/karv2_tools/test/test_manual_web.py
+      - name: Run only simulated MCU drive and stop on an isolated ROS domain
+        working-directory: ros_ws
+        env:
+          ROS_DOMAIN_ID: '94'
+          ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source install/setup.bash
+          # GitHub-hosted job container, no device passthrough or hardware bringup.
+          for dev in /dev/ttyUSB* /dev/ttyACM* /dev/ttyS* /dev/ttyAMA* /dev/serial /dev/karv2* /dev/bus/usb; do
+            if [[ -e "$dev" ]]; then echo "Unexpected device: $dev"; exit 1; fi
+          done
+          if ros2 pkg prefix micro_ros_agent >/dev/null 2>&1 || command -v MicroXRCEAgent; then
+            echo "Hardware agent present"; exit 1
+          fi
+          test "$ROS_DOMAIN_ID" = 94
+          test "$ROS_AUTOMATIC_DISCOVERY_RANGE" = LOCALHOST
+          python3 -m pytest -v src/karv2_base/test/test_base_ros_integration.py::test_sim_mcu_and_base_supervisor_end_to_end

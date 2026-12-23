@@ -78,4 +78,8 @@ GPIO23 commands enable. GPIO4 independently reports UNKNOWN=0, ASSERTED_STOP=1 o
 
 ## Software verification
 
-[CI](../.github/workflows/ci.yml) runs the isolated native C model and Jazzy workspace tests. The manual HTTP suite uses a fake ROS client and is also invoked explicitly. The separate ROS test that issues arm and drive requests is excluded. No firmware flash, hardware bringup, end-to-end driving or physical interlock verification occurs.
+[CI](../.github/workflows/ci.yml) runs the native C model, builds the ESP32 application with ESP-IDF 5.5.7, the pinned micro-ROS Jazzy component and shared karv2_interfaces, and tests the Jazzy workspace. No flash, hardware agent, serial hardware or physical motion is involved.
+
+The colcon step uses domain 81. Its aggregate includes the CTest wrappers for karv2_bringup and karv2_description as well as their individual xUnit test cases. Count pytest and xUnit cases once. In PR #1 the 34 cases plus two wrappers produced 36 entries. The explicit 12-case manual web rerun is already covered by karv2_tools.
+
+The [drive test](../ros_ws/src/karv2_base/test/test_base_ros_integration.py) named `test_sim_mcu_and_base_supervisor_end_to_end` runs separately on domain 94 with localhost discovery inside the Jazzy container. It creates a simulated MCU, a simulation-mode base supervisor and an observer. It checks invalid Twist rejection, forward odometry and the stop latch. It is outside the colcon count. The simulated request parameters are legacy test inputs, not physical limits or safety acceptance.
