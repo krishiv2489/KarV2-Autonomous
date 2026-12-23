@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -13,14 +14,13 @@ import pytest
 import rclpy
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
-from rclpy.executors import MultiThreadedExecutor, SingleThreadedExecutor
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu, JointState, LaserScan
 from std_srvs.srv import Trigger
 
-from karv2_base.base_supervisor_node import KarV2BaseSupervisorNode
-from karv2_interfaces.msg import SupervisorStatus, WheelCommand, WheelState
+from karv2_interfaces.msg import McuStatus, SupervisorStatus, WheelCommand, WheelState
 from karv2_interfaces.srv import McuArm, SupervisorArm
 
 
@@ -28,14 +28,7 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
     if os.environ.get("ROS_DOMAIN_ID") != "94" or os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") != "LOCALHOST":
         pytest.skip("Requires the isolated localhost simulation domain")
     rclpy.init()
-    base = KarV2BaseSupervisorNode(
-        parameter_overrides=[
-            rclpy.parameter.Parameter("sim_mode", rclpy.Parameter.Type.BOOL, True),
-            rclpy.parameter.Parameter("require_tf", rclpy.Parameter.Type.BOOL, False),
-            rclpy.parameter.Parameter("publish_odom_tf", rclpy.Parameter.Type.BOOL, True),
-        ]
-    )
-
+    mcu_status: list[McuStatus] = []
     observer = Node("karv2_base_test_observer")
     imus: list[Imu] = []
     odoms: list[Odometry] = []
@@ -44,6 +37,7 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
     sup_msgs: list[SupervisorStatus] = []
     wheel_cmds: list[WheelCommand] = []
 
+    observer.create_subscription(McuStatus, "/karv2/mcu/status", mcu_status.append, 10)
     observer.create_subscription(Imu, "/imu/data_raw", imus.append, 10)
     observer.create_subscription(Odometry, "/wheel/odom", odoms.append, 10)
     observer.create_subscription(JointState, "/joint_states", joints.append, 10)
@@ -55,30 +49,32 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
     arm_cli = observer.create_client(SupervisorArm, "/karv2/supervisor/arm")
     stop_cli = observer.create_client(Trigger, "/karv2/supervisor/stop")
 
-    # A synchronous supervisor callback waits for an MCU response. Keep
-    # observer service replies off the supervisor's reentrant worker queue.
-    executor = MultiThreadedExecutor(num_threads=2)
-    executor.add_node(base)
-    observer_executor = SingleThreadedExecutor()
-    observer_executor.add_node(observer)
-    observer_thread = threading.Thread(target=observer_executor.spin, daemon=True)
+    # Use the actual node entry points with independent executors and Python
+    # interpreters. Only the observer runs in the pytest process.
+    executor = SingleThreadedExecutor()
+    executor.add_node(observer)
     spin_thread = threading.Thread(target=executor.spin, daemon=True)
-    # Keep the scan and encoder timers independent of supervisor service
-    # callbacks. The child inherits this test's localhost-only domain.
-    sim = subprocess.Popen([sys.executable, "-c", "from karv2_base.sim_mcu_node import main; main()"])
-    observer_thread.start()
     spin_thread.start()
-
+    children = []
     try:
+        for module, params in (
+            ("sim_mcu_node", []),
+            ("base_supervisor_node", ["--ros-args", "-p", "sim_mode:=true",
+                                      "-p", "require_tf:=false", "-p", "publish_odom_tf:=true"]),
+        ):
+            children.append(subprocess.Popen([
+                sys.executable, "-c", f"from karv2_base.{module} import main; main()", *params]))
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
-            assert sim.poll() is None, "SimMCU exited during discovery"
+            assert all(child.poll() is None for child in children), "simulation process exited"
             if len(imus) >= 3 and len(odoms) >= 3 and len(joints) >= 3 and len(scans) >= 2 and len(sup_msgs) >= 2:
-                if base._synced_config_rev is not None:
+                if mcu_status and sup_msgs[-1].calibration_valid:
                     break
             time.sleep(0.05)
 
         assert len(imus) >= 3 and len(odoms) >= 3 and len(scans) >= 2
+        assert mcu_status and mcu_status[-1].boot_id == 0x51A00001
+        assert sup_msgs[-1].calibration_valid
         assert imus[-1].orientation_covariance[0] == -1.0
         # Must start disarmed with zero displacement
         assert sup_msgs[-1].armed is False
@@ -86,9 +82,7 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
 
         assert arm_cli.wait_for_service(timeout_sec=2.0)
         assert sim_arm_cli.wait_for_service(timeout_sec=2.0)
-        # Test each boundary independently on the isolated graph. A locally
-        # rejected supervisor request must not consume a session identifier.
-        seed = base._next_session_seed
+        # Require separate supervisor and MCU rejection codes with no session.
         for duty, rpm in ((36, 75.0), (100, 75.0), (35, 76.0)):
             invalid = SupervisorArm.Request(
                 action=SupervisorArm.Request.ACTION_ARM_BENCH_DUTY,
@@ -99,10 +93,10 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
                 time.sleep(0.01)
             assert rejected.done() and not rejected.result().accepted
             assert rejected.result().gate_reason == SupervisorStatus.GATE_REASON_INVALID_LIMITS
-            assert rejected.result().session_id == 0 and base._next_session_seed == seed
+            assert rejected.result().session_id == 0 and not sup_msgs[-1].armed
             direct = sim_arm_cli.call_async(McuArm.Request(
                 mode=McuArm.Request.MODE_ARM_BENCH_DUTY, owner_id=WheelCommand.OWNER_MANUAL_BENCH,
-                expected_config_rev=base._synced_config_rev, session_id=123,
+                expected_config_rev=mcu_status[-1].config_rev, session_id=123,
                 max_duty_pct=duty, max_rpm=rpm))
             deadline = time.monotonic() + 2
             while not direct.done() and time.monotonic() < deadline:
@@ -196,17 +190,15 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         assert sup_msgs[-1].mcu_state == WheelState.STATE_STOP_LATCHED
         assert math.isclose(sup_msgs[-1].actual_vx_mps, 0.0, abs_tol=0.03)
     finally:
-        sim.terminate()
-        try:
-            sim.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            sim.kill()
-            sim.wait()
-        observer_executor.shutdown()
-        observer_thread.join(timeout=2.0)
+        for child in reversed(children):
+            child.send_signal(signal.SIGINT)
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
         executor.shutdown()
         spin_thread.join(timeout=2.0)
-        for n in (observer, base):
-            n.destroy_node()
+        observer.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
