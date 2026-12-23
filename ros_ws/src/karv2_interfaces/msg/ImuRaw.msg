@@ -12,3 +12,5 @@ int16 temp_raw
 float32[3] accel_m_s2
 float32[3] gyro_rad_s
 float32 temperature_c
+# Same MCU clock as acquisition. Zero indicates unavailable (simulation).
+uint64 publish_stamp_us

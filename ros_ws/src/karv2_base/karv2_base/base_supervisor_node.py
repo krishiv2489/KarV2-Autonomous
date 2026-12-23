@@ -32,6 +32,7 @@ from karv2_interfaces.msg import (
 from karv2_interfaces.srv import McuArm, McuConfig, McuStop, SupervisorArm
 
 from .wheels import by_side
+from .imu_timing import ImuTiming
 from .arm_policy import arm_limits
 from .config_loader import RobotProfileSummary, node_profile
 from .motion_limits import duty_pair, resolve, supports_session
@@ -92,6 +93,7 @@ class KarV2BaseSupervisorNode(Node):
         self._profile = self._load_profile_summary()
         self._rpm_config_matches = False
         self._synced_invert = None
+        self._imu_timing = ImuTiming()
         self._clock_mapper = MonotonicMcuClock()
         self._odom = SkidSteerOdometry(
             wheel_diameter_m=self._profile.wheel_diameter_m if self._profile else 0.070,
@@ -324,9 +326,12 @@ class KarV2BaseSupervisorNode(Node):
         fut.add_done_callback(_done)
 
     def _on_imu_raw(self, msg: ImuRaw) -> None:
+        received = time.monotonic_ns() // 1000
         host_now_ns = self.get_clock().now().nanoseconds
         stamp_ns = self._clock_mapper.stamp_ns(int(msg.boot_id), int(msg.mcu_stamp_us), host_now_ns, stream="imu")
         if stamp_ns is None:
+            with self._lock:
+                self._imu_timing.add(msg, received, 0)
             return
         prof = self._profile
         res = process_imu_raw(
@@ -342,6 +347,7 @@ class KarV2BaseSupervisorNode(Node):
             imu_rpy_rad=prof.imu_rpy_rad if prof else (0.0, 0.0, 0.0),
         )
         with self._lock:
+            self._imu_timing.add(msg, received, time.monotonic_ns() // 1000 if res.available else 0)
             self._imu_reason = res.reason
             if res.available:
                 self._last_imu_mono = time.monotonic()
@@ -859,6 +865,13 @@ class KarV2BaseSupervisorNode(Node):
             KeyValue(key="imu_status", value=imu_r),
             KeyValue(key="odom_status", value=odom_r),
         ]
+        with self._lock:
+            timing = self._imu_timing.report(time.monotonic_ns() // 1000)
+        if status:
+            for key in ("imu_error_count", "imu_publish_errors", "imu_missed_slots",
+                        "imu_no_sample", "wheel_publish_errors", "status_publish_errors"):
+                timing[key] = getattr(status, key)
+        st.values.extend(KeyValue(key=k, value=str(v)) for k, v in timing.items())
         arr.status.append(st)
         self._diag_pub.publish(arr)
 

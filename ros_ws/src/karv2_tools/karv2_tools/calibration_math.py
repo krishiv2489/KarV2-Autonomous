@@ -66,6 +66,15 @@ def compute_imu_calibration(
     if len(gyro_samples) < 20 or len(accel_samples) < 20:
         raise ValueError("At least 20 stationary IMU samples required")
 
+    if len(gyro_samples) != len(accel_samples) or any(
+        len(s) != 3 or not all(map(math.isfinite, s))
+        for stream in (gyro_samples, accel_samples) for s in stream
+    ):
+        raise ValueError("Expected paired finite three-axis observations")
+    if any(math.hypot(*s) > 0.05 for s in gyro_samples) or any(
+        abs(math.hypot(*s) - 9.80665) > 0.6 for s in accel_samples
+    ) or any(statistics.stdev(s[i] for s in accel_samples) > 0.15 for i in range(3)):
+        raise ValueError("Motion or excessive sensor offset during capture")
     g_bias = []
     g_var = []
     for axis in range(3):
@@ -228,3 +237,33 @@ def estimate_serial_bandwidth(
         utilization_pct=util_pct,
         within_budget=(util_pct <= 75.0),
     )
+
+
+def stationary_capture(imus, wheels, duration):
+    """Require continuous, same-boot, disarmed hardware observations."""
+    if not 1 <= duration <= 10 or not imus or not wheels:
+        raise ValueError("Need 1–10 seconds of IMU and wheel data")
+    boot = imus[0].boot_id
+    identity = imus[0].imu_identity
+    if not boot or identity not in (0x68, 0x70):
+        raise ValueError("Unknown IMU or boot")
+    for stream in (imus, wheels):
+        if any(m.boot_id != boot for m in stream):
+            raise ValueError("Boot changed during calibration")
+        if (stream[-1].mcu_stamp_us - stream[0].mcu_stamp_us < duration * 800000 or
+                any(not 0 < b.mcu_stamp_us - a.mcu_stamp_us <= 150000
+                    for a, b in zip(stream, stream[1:]))):
+            raise ValueError("Insufficient coverage, missing or repeated samples")
+    for i in (0, -1):
+        if abs(imus[i].mcu_stamp_us - wheels[i].mcu_stamp_us) > 150000:
+            raise ValueError("Wheel and IMU intervals differ")
+    for w in wheels:
+        if (w.state != w.STATE_DISARMED or w.session_id or any(w.applied_duty_pct) or
+                not all(w.encoder_valid) or tuple(w.encoder_count) != tuple(wheels[0].encoder_count)):
+            raise ValueError("Wheel motion, active session or missing encoder data")
+    for m in imus:
+        if (not m.valid or m.imu_identity != identity or not m.publish_stamp_us or
+                m.publish_stamp_us < m.mcu_stamp_us):
+            raise ValueError("Invalid IMU, simulation or missing timing evidence")
+    return compute_imu_calibration([tuple(map(float, m.gyro_rad_s)) for m in imus],
+                                   [tuple(map(float, m.accel_m_s2)) for m in imus])

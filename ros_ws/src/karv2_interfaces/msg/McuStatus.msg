@@ -46,3 +46,9 @@ bool wheel_test_active
 uint8 wheel_test_mask
 uint8 wheel_test_last_result
 uint32 uptime_ms
+# Cumulative counters within this boot
+uint32 imu_publish_errors
+uint32 wheel_publish_errors
+uint32 status_publish_errors
+uint32 imu_missed_slots
+uint32 imu_no_sample

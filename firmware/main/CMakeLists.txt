@@ -9,6 +9,7 @@ idf_component_register(
         "../core/src/control_core.c"
         "../core/src/pid_controller.c"
         "../core/src/rpm_estimator.c"
+        "../core/src/imu.c"
     INCLUDE_DIRS
         "."
         "../core/include"
