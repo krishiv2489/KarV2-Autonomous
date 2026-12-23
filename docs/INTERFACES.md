@@ -98,3 +98,36 @@ The [drive test](../ros_ws/src/karv2_base/test/test_base_ros_integration.py) nam
 Both the supervisor and SimMCU reject out-of-policy arm requests before granting a session. A zero limit requests the current default. The supervisor resolves each default against the tighter profile and MCU readback before forwarding. An explicit negative, non-finite or excessive limit is invalid. The supervisor reports gate reason 17 (INVALID_LIMITS) on local rejection. SimMCU and firmware use McuArm REJECT_INVALID_LIMITS. The simulator reads the same profile as the supervisor. Revision 3 sets 35% and a provisional 12 RPM cap. See [motion limits](MOTION.md). In autonomy, SupervisorStatus.cmd_vx_mps and cmd_wz_rad_s report the resolved command, both zero on rejection. In manual mode the values describe the input to the duty mixer.
 
 Manual HTTP retains ACTION_ARM_BENCH_DUTY and OWNER_MANUAL_BENCH. Its RPM field requests the default, and its drive output remains duty controlled. See the [S1 test matrix and future RPM proposal](SAFETY.md#s1-evidence-for-decisions-24).
+
+## B4 wheel direction contract
+
+The array order is a fixed part of the ROS and NVS formats. [wheels.py](../ros_ws/src/karv2_base/karv2_base/wheels.py) defines it and derives masks and joint names. The profile loader rejects any reordering. The [generator](../scripts/generate_motion_profile.py) exports the validated indices and the profile's motor_invert defaults to C. Pin arrays use designated indices. Run `python3 scripts/generate_motion_profile.py --check` from the repository root after a reviewed profile change.
+
+| Index | Wheel | Mask | RPWM | LPWM | Encoder |
+|---:|---|---:|---:|---:|---:|
+| 0 | FL | 1 | 25 | 26 | 34 |
+| 1 | FR | 2 | 27 | 14 | 35 |
+| 2 | RL | 4 | 16 | 17 | 36 |
+| 3 | RR | 8 | 18 | 19 | 39 |
+
+Positive duty and RPM mean forward at the wheel. Positive yaw is counterclockwise viewed from above. The bridge helper applies the active inversion bit exactly once after control, at the output driver. A positive electrical result selects RPWM and a negative one selects LPWM. Signs below assume the historical profile. Actual wiring is UNKNOWN until checked separately.
+
+| Motion | Logical FL FR RL RR | Electrical FL FR RL RR |
+|---|---|---|
+| Forward | + + + + | + − + − |
+| Reverse | − − − − | − + − + |
+| Left pivot | − + − + | − − − − |
+| Right pivot | + − + − | + + + + |
+
+NVS or disarmed calibration can change active inversion. The supervisor checks the MCU configuration against the loaded profile for both manual and autonomous arm. Missing, stale or mismatched direction readback blocks the session with CALIBRATION_INCOMPLETE. An observed MCU reboot invalidates the cached configuration. This check does not establish physical polarity. Finite commissioning uses the MCU's active calibration directly and retains its separate interlocks.
+
+SimMCU exposes inversion as configuration and simulates logical motion. During simulated coast or a sign transition with opposing residual speed, direction is UNKNOWN, rpm_valid is false and signed RPM is NaN. Encoder counts and pulse rate remain unsigned. Hardware direction is estimated from applied logical duty. No software test proves actual motion direction from a single encoder channel.
+
+| Evidence | Test |
+|---|---|
+| Wire order, joint names and masks | test_wire_layout |
+| Reordered profile or nonbinary flags | test_reject_misconfigured_wheels |
+| Both drive modes and odometry for all four motion directions | test_logical_motion_and_odometry |
+| Logical controller output, estimator signs, electrical signs, invalid flags and hard cap | test_wheel_polarity_once |
+| Coasting and reversal uncertainty | test_rpm_estimator_sparse_and_reset and test_simulated_feedback_hides_unobservable_direction |
+| Both supervisor arm modes reject a conflicting profile before session allocation | test_sim_mcu_and_base_supervisor_end_to_end |
