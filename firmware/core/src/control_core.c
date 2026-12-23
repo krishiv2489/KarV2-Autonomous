@@ -74,7 +74,7 @@ static uint32_t elapsed_ms_saturated(uint64_t now_ms, uint64_t since_ms)
     return elapsed > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed;
 }
 
-static uint32_t rpm_startup_stall_window_ms(const Kv2ControlCore *core, int wheel)
+static uint32_t startup_stall_window_ms(const Kv2ControlCore *core, int wheel)
 {
     uint32_t window_ms = core->config.stall_timeout_ms;
     const float target_rpm = fabsf(core->target_rpm[wheel]);
@@ -384,10 +384,9 @@ Kv2ArmReject kv2_control_arm(
         return KV2_ARM_REJECT_INVALID_LIMITS;
     }
     const int16_t eff_duty = max_duty_pct ? max_duty_pct : core->config.max_duty_pct;
-    const float eff_rpm = (isfinite(max_rpm) && max_rpm >= 1.0f && max_rpm <= core->config.max_rpm)
-                              ? max_rpm
-                              : core->config.max_rpm;
-    if (eff_duty < 1 || eff_duty > KV2_HARD_MAX_DUTY_PCT || !isfinite(eff_rpm) || eff_rpm <= 0.0f) {
+    const float eff_rpm = max_rpm == 0.0f ? core->config.max_rpm : max_rpm;
+    if (eff_duty < 1 || eff_duty > KV2_HARD_MAX_DUTY_PCT ||
+        !isfinite(eff_rpm) || eff_rpm < 1.0f || eff_rpm > core->config.max_rpm) {
         return KV2_ARM_REJECT_INVALID_LIMITS;
     }
 
@@ -845,8 +844,9 @@ void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_
             core->stall_monitoring[i] = true;
             core->stall_startup[i] = true;
             core->stall_phase[i] = KV2_STALL_PHASE_STARTUP;
-            core->startup_window_ms[i] = rpm_mode ? rpm_startup_stall_window_ms(core, i)
-                                                  : core->config.stall_timeout_ms;
+            /* Capture once. Duty paths clear target_rpm, so no fictitious
+             * pulse period extends the configured first-pulse timeout. */
+            core->startup_window_ms[i] = startup_stall_window_ms(core, i);
             core->stall_anchor_ms[i] = core->stall_last_progress_ms[i] = now_ms;
             core->stall_anchor_count[i] = core->stall_last_progress_count[i] = sensor_in->encoder_count[i];
             core->stall_no_progress_ms[i] = 0;

@@ -32,6 +32,7 @@ from karv2_interfaces.msg import (
 )
 from karv2_interfaces.srv import McuArm, McuConfig, McuStop, SupervisorArm
 
+from .arm_policy import arm_limits
 from .config_loader import RobotProfileSummary, load_and_validate_robot_profile
 from .kinematics import (
     GATE_REASON_CALIBRATION_INCOMPLETE,
@@ -542,6 +543,20 @@ class KarV2BaseSupervisorNode(Node):
                 res.session_id = 0
                 return res
 
+            # Check locally before allocating a session or forwarding to the MCU.
+            limits = arm_limits(
+                req.max_duty_pct, req.max_rpm,
+                mcu_duty=status.max_duty_pct, mcu_rpm=status.max_rpm,
+                profile_duty=self._profile.max_duty_pct if self._profile else 35,
+                profile_rpm=self._profile.max_rpm if self._profile else 75.0,
+            )
+            if limits is None:
+                res.accepted = False
+                res.gate_reason = SupervisorStatus.GATE_REASON_INVALID_LIMITS
+                res.mcu_state = status.state
+                res.session_id = 0
+                return res
+            duty, rpm = limits
             autonomy = req.action == SupervisorArm.Request.ACTION_ARM_AUTONOMY_RPM
             if autonomy and not status.ppr_calibrated:
                 res.accepted = False
@@ -572,8 +587,8 @@ class KarV2BaseSupervisorNode(Node):
                 owner_id=req.owner_id,
                 session_id=session_id,
                 expected_config_rev=status.config_rev,
-                max_duty_pct=int(req.max_duty_pct),
-                max_rpm=float(req.max_rpm),
+                max_duty_pct=duty,
+                max_rpm=rpm,
             )
             arm_res = self._call_sync(self._mcu_arm_cli, arm_req)
             if arm_res is None or not arm_res.accepted:
@@ -602,10 +617,8 @@ class KarV2BaseSupervisorNode(Node):
                     self._cmd_vx = 0.0
                     self._cmd_wz = 0.0
                     self._last_cmd_mono = time.monotonic()
-                    if req.max_duty_pct > 0:
-                        self._session_max_duty = int(req.max_duty_pct)
-                    if req.max_rpm > 0.0:
-                        self._session_max_rpm = float(req.max_rpm)
+                    self._session_max_duty = duty
+                    self._session_max_rpm = rpm
             if stop_raced:
                 self._publish_stop_command()
                 self._call_sync(
