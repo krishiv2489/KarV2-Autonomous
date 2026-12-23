@@ -1,6 +1,6 @@
 # KarV2 engineering decisions
 
-Accepted 2026-12-23 after [Stage A](AUDIT.md). These are requirements for upcoming changes. B1 records the decisions and tests existing software. The current firmware still contains the exceptions listed in [Interfaces](INTERFACES.md#motion-authority).
+Accepted 2026-12-23 after [Stage A](AUDIT.md). S1 implements the motion policy below. Hardware acceptance remains UNKNOWN. B2 requires separate approval.
 
 ## Delivery order
 

@@ -1,6 +1,6 @@
 # KarV2 interfaces · ROS 2 Jazzy
 
-This describes the code audited at 701886f. [Decisions](DECISIONS.md) specifies pending S1 and B2 changes. [Handoff](HANDOFF.md) records historical measurements. A nominal rate is a schedule, never evidence of current hardware performance.
+This revision includes [S1](DECISIONS.md). B2 remains pending. [Handoff](HANDOFF.md) records historical measurements. A nominal rate is a schedule, never evidence of current hardware performance.
 
 ## Transport and ownership
 
@@ -49,7 +49,7 @@ At 8N1, 460800 baud corresponds to 46,080 wire bytes/s per direction before fram
 | `/karv2/mcu/arm` | karv2_interfaces/srv/McuArm | Base requests mode, owner, session, revision and limits |
 | `/karv2/mcu/stop` | karv2_interfaces/srv/McuStop | MCU stop, latch or clear handling |
 | `/karv2/mcu/config` | karv2_interfaces/srv/McuConfig | Read, stage RAM, commit NVS or reset defaults. Inspect acceptance, rejection reason, revision, generation and persistence. |
-| `/karv2/mcu/wheel_test` | karv2_interfaces/srv/McuWheelTest | Finite duty or RPM request or cancellation. Current duration field accepts 50–5000 ms. See safety gap below. |
+| `/karv2/mcu/wheel_test` | karv2_interfaces/srv/McuWheelTest | Finite duty or RPM start (50–5000 ms), renewal or cancellation. See motion authority below. |
 | `/karv2/supervisor/arm` | karv2_interfaces/srv/SupervisorArm | Manual or autonomy authority, disarm, stop latch or clear |
 | `/karv2/supervisor/stop` | std_srvs/srv/Trigger | Supervisor stop request |
 | `/karv2/mission/command` | karv2_interfaces/srv/MissionCommand | Prepare, start, abort or reset |
@@ -70,16 +70,25 @@ A successful transport call is distinct from request acceptance and completion. 
 
 ## Motion authority
 
-Manual HTTP uses the [existing tools server](../ros_ws/src/karv2_tools/karv2_tools/manual_web.py). GET /api/status reads state. POST routes under /api cover heartbeat, arm, drive, release, stop, clear and bench authorization, start and cancel. The browser polls status every 500 ms and sends a heartbeat every 400 ms. Neither interval is the MCU lease. Normal manual and autonomy traffic passes through the base. Autonomy consumes collision-monitored velocity.
+Manual HTTP uses the [existing tools server](../ros_ws/src/karv2_tools/karv2_tools/manual_web.py). GET /api/status reads state. POST routes under /api cover heartbeat, arm, drive, release, stop, clear and bench authorization, start and cancel. The browser polls status every 500 ms and requests a heartbeat every 400 ms during normal operation and every 75 ms during a finite test. Only the owning browser can renew its bench test. Normal manual and autonomy traffic passes through the base. Autonomy consumes collision-monitored velocity.
 
-GPIO23 commands enable. GPIO4 independently reports UNKNOWN=0, ASSERTED_STOP=1 or RELEASED_RUN=2. Normal live authority requires RELEASED_RUN. The supervisor mirrors reported feedback. Simulation is not physical evidence.
+GPIO23 commands enable. GPIO4 independently reports UNKNOWN=0, ASSERTED_STOP=1 or RELEASED_RUN=2. Every live motion path requires configured RELEASED_RUN. The default build disables feedback and therefore blocks motion. The supervisor mirrors reported feedback. Simulation is not physical evidence.
 
-**B1 safety gap.** The current finite wheel-test service has a separate deadline, permits unconfigured UNKNOWN and has a direct-duty exception above the normal 35% profile. The stall check does not cover every duty mode. The existing configuration still carries stall_min_delta_counts. These legacy paths do not meet [S1 requirements](DECISIONS.md). Keep powered testing blocked. CI success does not authorize operation.
+### Finite test protocol
+
+- A start carries a fresh nonzero uint32 session_id and keepalive_seq zero. A request_id correlates each service response. Acceptance means started, never completed.
+- A renewal carries the same session_id and a strictly increasing nonzero keepalive_seq. It changes only the watchdog timestamp and sequence. The MCU ignores motion fields on renewal. A renewal after expiry or at the fixed end time cannot restart the test. Tokens distinguish sessions and provide no authentication.
+- CLI and TUI target a 75 ms renewal period. Browser tests require explicit owner heartbeats instead. The client permits one outstanding renewal. Slow service, suspension or a shorter configured watchdog can cause expiry. The MCU uses its own clock and checks deadlines on the 10 ms control tick. The earlier deadline wins, with completion on a tie.
+- Cancel wins regardless of session or inhibit. STOP, loss of authority and faults revoke motion. Inspect wheel_test_last_result and fault_flags. The simulator rejects this service, so finite-test coverage comes from native model and offline client tests.
+
+### S1 compatibility
+
+Rebuild firmware, generated micro-ROS types and all Jazzy clients together. McuWheelTest adds keepalive_seq. McuConfig removes the unused pulse-count threshold in both directions. The v1 NVS blob keeps the original two bytes reserved under CRC. Writes zero them and reads ignore them after CRC validation. Old slots outside the tighter bounds are invalid. Boot uses the newest valid slot or RAM defaults if none are valid. No automatic erase or migration. Verify configuration readback before relying on calibration.
 
 ## Software verification
 
 [CI](../.github/workflows/ci.yml) runs the native C model, builds the ESP32 application with ESP-IDF 5.5.7, the pinned micro-ROS Jazzy component and shared karv2_interfaces, and tests the Jazzy workspace. No flash, hardware agent, serial hardware or physical motion is involved.
 
-The colcon step uses domain 81. Its aggregate includes the CTest wrappers for karv2_bringup and karv2_description as well as their individual xUnit test cases. Count pytest and xUnit cases once. In PR #1 the 34 cases plus two wrappers produced 36 entries. The explicit 12-case manual web rerun is already covered by karv2_tools.
+The colcon step uses domain 81. Its aggregate includes the CTest wrappers for karv2_bringup and karv2_description as well as their individual xUnit test cases. Count pytest and xUnit cases once. In PR #1 the 34 cases plus two wrappers produced 36 entries. The explicit manual web rerun is already covered by karv2_tools.
 
 The [drive test](../ros_ws/src/karv2_base/test/test_base_ros_integration.py) named `test_sim_mcu_and_base_supervisor_end_to_end` runs separately on domain 94 with localhost discovery inside the Jazzy container. It creates a simulated MCU, a simulation-mode base supervisor and an observer. It checks invalid Twist rejection, forward odometry and the stop latch. It is outside the colcon count. The simulated request parameters are legacy test inputs, not physical limits or safety acceptance.
