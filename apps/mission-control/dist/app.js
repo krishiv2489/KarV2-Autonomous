@@ -19,29 +19,29 @@ logs.forEach((b,i)=>b.onclick=()=>jump(events[i][0]))
 let chart=$('#chart'),c=chart.getContext('2d')
 function render(){if(document.body.matches('.engineering,.planning'))return;
 if(document.body.classList.contains('twinmode'))renderTwin();else if(document.body.classList.contains('labmode'))renderLab();else draw();let [w,h]=size(chart,c);c.clearRect(0,0,w,h)
-for(let i=0;i<=12;i++){let x=w*i/12;c.fillStyle='#293848';c.fillRect(x,18,1,h-25);if(i%2===0&& (w>350||i%4===0)){c.fillStyle='#90a1b5';c.font='12px monospace';c.textAlign=i===0?'left':i===12?'right':'center';c.fillText(clock(i*duration/12),x,11)}}
-c.fillStyle='#243443';for(let i=0;i<3;i++)c.fillRect(0,h-6-i*(h-32)/2,w,1)
-let y=v=>h-6-v*(h-34)/(recording?.maxSpeed||.16)
-for(let fn of [velocity,target]){c.beginPath();for(let i=0;i<=1200;i++)c.lineTo(w*i/1200,y(fn(i*duration/1200)));c.strokeStyle=fn===velocity?'#59f5d3':'#b7c6d7';c.setLineDash(fn===velocity?[]:[5,5]);c.lineWidth=1.7;c.stroke();if(fn===velocity){c.lineTo(w,h);c.lineTo(0,h);c.fillStyle='#4deac71c';c.fill()}}c.setLineDash([])
+for(let i=0;i<=12;i++){let x=w*i/12;c.fillStyle='#212932';c.fillRect(x,18,1,h-25);if(i%2===0&& (w>465||i%4===0)){c.fillStyle='#90a1b5';c.font='12px monospace';c.textAlign=i===0?'left':i===12?'right':'center';c.fillText(clock(i*duration/12),x,11)}}
+c.fillStyle='#232b33';for(let i=0;i<3;i++)c.fillRect(0,h-6-i*(h-32)/2,w,1)
+let y=v=>h-6-v*(h-40)/(recording?.maxSpeed||.16)
+for(let fn of [velocity,target]){c.beginPath();for(let i=0;i<=1200;i++)c.lineTo(w*i/1200,y(fn(i*duration/1200)));c.strokeStyle=fn===velocity?'#59f5d3':'#b7c6d7';c.setLineDash(fn===velocity?[]:[5,5]);c.lineWidth=1.7;c.stroke();if(fn===velocity){c.lineTo(w,h);c.lineTo(0,h);c.fillStyle='#43dfc422';c.fill()}}c.setLineDash([])
 let x=time*w/duration;c.fillStyle='#52f5d0';c.fillRect(x,15,1.5,h);c.beginPath();c.arc(x,y(velocity(time)),4,0,7);c.fill()
 $('#seek').value=time;$('#clock').innerHTML=clock(time)+' <span>/ '+clock(duration)+'</span>';$('#speed').textContent=velocity(time).toFixed(3)+' m/s'
-let i=events.findLastIndex(e=>e[0]<=time);logs.forEach((b,j)=>b.classList.toggle('active',i==j));$('#eventCount').textContent=(i+1)+' / '+events.length
+let i=events.findLastIndex(e=>e[0]<=time);logs.forEach((b,j)=>b.classList.toggle('active',i==j));$('#eventCount').textContent=(i+1)+' / '+events.length;window.updateStudio?.()
 }
 function on(id,f){$('#'+id).onclick=f}
-function pause(){playing=false;$('#play').innerHTML=icon('play');$('#play').title='Play'}
+function pause(){cancelAnimationFrame(frameId);playing=false;$('#play').setAttribute('aria-label','Play');$('#play').innerHTML=icon('play');$('#play').title='Play'}
 function jump(t){pause();time=t;render()}
-let last
-function tick(now){if(!playing)return;time=Math.min(duration,time+(now-last)*rate/1000);last=now;if(time>=duration){if(loop)time=0;else pause()}render();if(playing)requestAnimationFrame(tick)}
-on('play',()=>{if(playing)return pause();if(time>=duration)time=0;playing=true;last=performance.now();$('#play').innerHTML=icon('pause');$('#play').title='Pause';requestAnimationFrame(tick)})
+let last,frameId,intervalA=null,intervalB=null
+function tick(now){if(!playing)return;time=Math.min(duration,time+(now-last)*rate/1000);last=now;if(intervalB!==null&&time>=intervalB)time=intervalA;else if(time>=duration){if(loop)time=0;else pause()}render();if(playing)frameId=requestAnimationFrame(tick)}
+on('play',()=>{if(playing)return pause();if(intervalB!==null&&(time<intervalA||time>=intervalB))time=intervalA;else if(time>=duration)time=0;playing=true;$('#play').setAttribute('aria-label','Pause');last=performance.now();$('#play').innerHTML=icon('pause');$('#play').title='Pause';frameId=requestAnimationFrame(tick)})
 on('prev',()=>jump(events.findLast(e=>e[0]<time-.1)?.[0]??0));on('next',()=>jump(events.find(e=>e[0]>time)?.[0]??duration))
 on('rate',()=>{rate=rate===4?.5:rate*2;$('#rate').textContent=rate+'×'})
 $('#seek').oninput=e=>jump(+e.target.value)
 function view(m){mode=m;$('#tilt').classList.toggle('active',!!m);$('#flat').classList.toggle('active',!m);zoom=1;dx=dy=0;draw()}
-on('flat',()=>view(0));on('tilt',()=>view(1));on('focusMap',()=>view(mode));on('expand',()=>$('main').classList.toggle('big'))
+on('flat',()=>view(0));on('tilt',()=>view(1));on('focusMap',()=>{follow=false;$('#track').setAttribute('aria-pressed','false');view(mode)});on('expand',()=>$('main').classList.toggle('big'))
 function scale(q){zoom=Math.max(.55,Math.min(3.4,zoom*q));draw()}
 on('plus',()=>scale(1.22));on('minus',()=>scale(1/1.22));scene.onwheel=e=>{e.preventDefault();scale(e.deltaY>0?.9:1.1)}
 let start;scene.onpointerdown=e=>{start=[e.clientX,e.clientY,dx,dy];scene.setPointerCapture(e.pointerId)}
-scene.onpointermove=e=>{if(start){dx=start[2]+e.clientX-start[0];dy=start[3]+e.clientY-start[1];draw()}}
+scene.onpointermove=e=>{if(start){if(follow){follow=false;$('#track').setAttribute('aria-pressed','false')}dx=start[2]+e.clientX-start[0];dy=start[3]+e.clientY-start[1];draw()}}
 scene.onpointerup=e=>{if(start&&Math.hypot(dx-start[2],dy-start[3])<5){let hit=waypoints.find(([x,y])=>Math.hypot(x-e.offsetX,y-e.offsetY)<20);if(hit)jump(hit[2])}start=null}
 scene.onpointercancel=()=>start=null
 $('#options').innerHTML=['Route','LiDAR scan','Equipment','Grid'].map(n=>'<label><input type=checkbox checked> '+n+'</label>').join('')
