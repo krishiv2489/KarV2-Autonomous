@@ -3,7 +3,7 @@ import math
 
 
 def arm_limits(duty: int, rpm: float, *, mcu_duty: int, mcu_rpm: float,
-               profile_duty: int = 35, profile_rpm: float = 75.0) -> tuple[int, float] | None:
+               profile_duty: int = 35, profile_rpm: float = 150.0) -> tuple[int, float] | None:
     if not 1 <= mcu_duty <= 35 or not 1 <= profile_duty <= 35:
         return None
     if not (1 <= mcu_rpm <= 150 and 1 <= profile_rpm <= 150 and math.isfinite(rpm)):

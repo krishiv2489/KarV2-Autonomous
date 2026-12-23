@@ -13,6 +13,8 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
 
 from .arm_policy import arm_limits
+from .config_loader import node_profile
+from .motion_limits import supports_session
 from karv2_interfaces.msg import ImuRaw, McuStatus, WheelCommand, WheelState
 from karv2_interfaces.srv import McuArm, McuConfig, McuStop, McuWheelTest
 
@@ -45,18 +47,17 @@ class KarV2SimMcuNode(Node):
         self.declare_parameter("start_x_m", 1.5)
         self.declare_parameter("start_y_m", 1.5)
         self.declare_parameter("start_yaw_rad", 0.0)
-        self.declare_parameter("wheel_diameter_m", 0.070)
-        self.declare_parameter("effective_track_width_m", 0.300)
-        self.declare_parameter("sim_ppr", 200.0)
+        self.declare_parameter("robot_profile", "")
+        p = self._profile = node_profile(self.get_parameter("robot_profile").value, simulated=True)
         self.declare_parameter("publish_scan", True)
         self.declare_parameter("laser_offset_x_m", 0.0)
 
         self._x = float(self.get_parameter("start_x_m").value)
         self._y = float(self.get_parameter("start_y_m").value)
         self._yaw = float(self.get_parameter("start_yaw_rad").value)
-        self._wheel_d = float(self.get_parameter("wheel_diameter_m").value)
-        self._track = float(self.get_parameter("effective_track_width_m").value)
-        self._ppr = [float(self.get_parameter("sim_ppr").value)] * 4
+        self._wheel_d = p.wheel_diameter_m
+        self._track = p.effective_track_width_m
+        self._ppr = list(p.encoder_ppr)
         self._publish_scan = bool(self.get_parameter("publish_scan").value)
         self._laser_dx = float(self.get_parameter("laser_offset_x_m").value)
 
@@ -71,11 +72,11 @@ class KarV2SimMcuNode(Node):
         self._session_id = 0
         self._last_seq = 0
         self._last_cmd_ms = 0
-        self._watchdog_ms = 300
-        self._max_duty = 35
-        self._deadtime_ms = 80
-        self._stall_ms = 600
-        self._max_rpm = 75.0
+        self._watchdog_ms = p.watchdog_ms
+        self._max_duty = p.max_duty_pct
+        self._deadtime_ms = p.reversal_deadtime_ms
+        self._stall_ms = p.stall_timeout_ms
+        self._max_rpm = p.max_rpm
         self._target_rpm = [0.0, 0.0, 0.0, 0.0]
         self._actual_rpm = [0.0, 0.0, 0.0, 0.0]
         self._counts_float = [0.0, 0.0, 0.0, 0.0]
@@ -122,7 +123,8 @@ class KarV2SimMcuNode(Node):
             elif req.expected_config_rev != self._config_rev:
                 res.accepted = False
                 res.reject_reason = McuArm.Response.REJECT_CONFIG_REV_MISMATCH
-            elif limits is None:
+            elif limits is None or (req.mode == McuArm.Request.MODE_ARM_AUTONOMY_RPM
+                                    and not supports_session(self._profile.motion, *limits)):
                 res.accepted = False
                 res.reject_reason = McuArm.Response.REJECT_INVALID_LIMITS
             elif req.mode == McuArm.Request.MODE_ARM_AUTONOMY_RPM and any(p < 1.0 for p in self._ppr):
@@ -166,6 +168,7 @@ class KarV2SimMcuNode(Node):
         return res
 
     def _on_config(self, req: McuConfig.Request, res: McuConfig.Response) -> McuConfig.Response:
+        p = self._profile
         with self._lock:
             if req.operation != McuConfig.Request.OP_READ:
                 if self._state != WheelState.STATE_DISARMED:
@@ -174,9 +177,11 @@ class KarV2SimMcuNode(Node):
                 elif req.expected_config_rev != self._config_rev:
                     res.accepted = False
                     res.reject_reason = McuConfig.Response.REJECT_REV_CONFLICT
-                elif not (1 <= req.max_duty_pct <= 35 and 5 <= req.max_rpm <= 150
-                          and 50 <= req.watchdog_ms <= 300
-                          and 80 <= req.reversal_deadtime_ms <= 1000 and 150 <= req.stall_timeout_ms <= 600):
+                elif not (1 <= req.max_duty_pct <= p.max_duty_pct and 5 <= req.max_rpm <= p.max_rpm
+                          and 50 <= req.watchdog_ms <= p.watchdog_ms
+                          and p.reversal_deadtime_ms <= req.reversal_deadtime_ms <= 1000
+                          and req.stall_timeout_ms == p.stall_timeout_ms
+                          and tuple(req.encoder_ppr) == p.encoder_ppr):
                     res.accepted = False
                     res.reject_reason = McuConfig.Response.REJECT_INVALID_RANGE
                 else:
@@ -241,7 +246,8 @@ class KarV2SimMcuNode(Node):
                     return
             elif msg.mode == WheelCommand.MODE_VELOCITY_RPM:
                 if self._arm_mode != McuArm.Request.MODE_ARM_AUTONOMY_RPM or any(
-                        not math.isfinite(r) or abs(r) > self._session_rpm for r in msg.target_rpm):
+                        r != 0 and not self._profile.motion.forward[i].low <= abs(r) <= self._session_rpm
+                        for i, r in enumerate(msg.target_rpm)):
                     return
             else:
                 return

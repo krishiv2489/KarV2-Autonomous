@@ -346,3 +346,11 @@ def validate_mission_profile(path: Path, *, require_approved_for_live: bool = Tr
     if not isinstance(checkpoints, list) or len(checkpoints) == 0:
         raise ProfileValidationError("Mission profile must define >= 1 checkpoint")
     return raw, issues
+
+
+def node_profile(path: str, *, simulated: bool) -> RobotProfileSummary:
+    """Resolve the same installed YAML for standalone nodes and launch."""
+    if not path:
+        from ament_index_python.packages import get_package_share_directory
+        path = Path(get_package_share_directory("karv2_description")) / "config/robot_profile.yaml"
+    return load_and_validate_robot_profile(Path(path), simulated=simulated)[1]

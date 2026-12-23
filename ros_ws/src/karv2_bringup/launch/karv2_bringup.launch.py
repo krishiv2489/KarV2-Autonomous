@@ -103,7 +103,7 @@ def generate_launch_description() -> LaunchDescription:
         name="karv2_sim_mcu",
         condition=IfCondition(is_sim),
         output="screen",
-        parameters=[{"sim_ppr": 200.0, "publish_scan": True}],
+        parameters=[{"robot_profile": LaunchConfiguration("robot_profile"), "publish_scan": True}],
     )
 
     base_node = Node(

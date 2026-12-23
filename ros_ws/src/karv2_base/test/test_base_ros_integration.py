@@ -97,7 +97,7 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         # Test each boundary independently on the isolated graph. A locally
         # rejected supervisor request must not consume a session identifier.
         seed = base._next_session_seed
-        for duty, rpm in ((36, 75.0), (100, 75.0), (35, 76.0)):
+        for duty, rpm in ((36, 12.0), (100, 12.0), (35, 13.0)):
             invalid = SupervisorArm.Request(
                 action=SupervisorArm.Request.ACTION_ARM_BENCH_DUTY,
                 owner_id=WheelCommand.OWNER_MANUAL_BENCH, max_duty_pct=duty, max_rpm=rpm)
@@ -123,7 +123,7 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
             action=SupervisorArm.Request.ACTION_ARM_AUTONOMY_RPM,
             owner_id=WheelCommand.OWNER_AUTONOMY,
             max_duty_pct=35,
-            max_rpm=75.0,
+            max_rpm=12.0,
         )
         fut = arm_cli.call_async(arm_req)
         t0 = time.monotonic()
@@ -156,6 +156,17 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         assert math.isclose(sup_msgs[-1].cmd_vx_mps, 0.0, abs_tol=1e-6)
         assert math.isclose(sup_msgs[-1].cmd_wz_rad_s, 0.0, abs_tol=1e-6)
 
+        # A moving wheel below the pulse floor rejects the whole twist.
+        tiny = Twist()
+        tiny.linear.x = 0.001
+        start = len(sup_msgs)
+        for _ in range(6):
+            cmd_pub.publish(tiny)
+            time.sleep(0.05)
+        assert any(s.gate_reason == SupervisorStatus.GATE_REASON_INVALID_LIMITS
+                   and s.cmd_vx_mps == 0.0 for s in sup_msgs[start:])
+        assert all(not any(cmd.target_rpm) for cmd in wheel_cmds)
+
         # Stream forward cmd_vel_safe for 0.8s and verify forward motion
         twist = Twist()
         twist.linear.x = 0.20
@@ -172,7 +183,7 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         deadline = time.monotonic() + 0.10
         while time.monotonic() < deadline:
             samples = odoms[sample_index:]
-            if any(m.pose.pose.position.x > 0.05 and m.twist.twist.linear.x > 0.05 for m in samples):
+            if any(m.pose.pose.position.x > 0.006 and m.twist.twist.linear.x > 0.005 for m in samples):
                 break
             time.sleep(0.005)
         else:
@@ -183,6 +194,8 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
                 f"recent (x, vx)={[(m.pose.pose.position.x, m.twist.twist.linear.x) for m in odoms[-6:]]}"
             )
         assert sup_msgs[-1].armed
+        expected = 0.021 * 60 / (math.pi * 0.070)
+        assert any(list(cmd.target_rpm) == pytest.approx([expected] * 4) for cmd in wheel_cmds)
 
         # Stop service must disarm and latch STOP
         assert stop_cli.wait_for_service(timeout_sec=2.0)

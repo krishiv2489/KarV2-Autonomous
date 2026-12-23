@@ -88,3 +88,16 @@ def test_reject_instead_of_clipping_or_speeding_up(tmp_path):
     cmd = resolve(limits, .21, .01, 35, 12)
     assert cmd.scale == pytest.approx(.1)
     assert cmd.w == pytest.approx(.001)
+
+
+def test_manual_fraction_and_session_admission():
+    from karv2_base.motion_limits import duty_pair, supports_session
+    profile = load_and_validate_robot_profile(PROFILE)[1]
+    assert not supports_session(profile.motion, 35, 12)
+    assert duty_pair(.021, 0, profile, 35) == (35, 35)
+    assert duty_pair(0, .14, profile, 25) == (-25, 25)
+    assert duty_pair(-.021, .14, profile, 25) == (-25, 0)
+    sim = load_and_validate_robot_profile(PROFILE, simulated=True)[1]
+    assert supports_session(sim.motion, 35, 12)
+    assert not supports_session(sim.motion, 34, 12)
+    assert not supports_session(sim.motion, 35, 13)

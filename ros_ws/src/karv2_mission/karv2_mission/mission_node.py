@@ -76,7 +76,7 @@ class KarV2MissionNode(Node):
         )
         self._profile_approved_ok = len(self._profile_issues) == 0
         self._max_duty = robot_summary.max_duty_pct if robot_summary else 35
-        self._max_rpm = robot_summary.max_rpm if robot_summary else 75.0
+        self._max_rpm = robot_summary.max_rpm if robot_summary else 0.0
         self._cov_xy_max = float(mission_cfg["limits"].get("pose_cov_xy_max_m2", self._cov_xy_max))
         self._cov_yaw_max = float(mission_cfg["limits"].get("pose_cov_yaw_max_rad2", self._cov_yaw_max))
 

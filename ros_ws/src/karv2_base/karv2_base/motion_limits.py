@@ -137,3 +137,18 @@ def resolve(limits, v, w, duty, rpm):
     if not scale or required > scale:
         raise ValueError("no common scale meets all moving wheel minima")
     return Command(v * scale, w * scale, tuple(t * scale for t in targets), scale)
+
+
+def supports_session(limits, duty, rpm):
+    return bool(limits and duty == limits.duty and
+                all(b.low <= rpm <= b.high for b in limits.forward + limits.reverse))
+
+
+def duty_pair(v, w, profile, cap):
+    """Map manual input fractions to open-loop duty. No RPM guarantee."""
+    half = w * (profile.effective_track_width_m / 2)
+    peak = max(profile.max_linear_vel_mps, abs(v - half), abs(v + half),
+               abs(w) / profile.max_angular_vel_rad_s * profile.max_linear_vel_mps)
+    if not math.isfinite(peak):
+        return 0, 0
+    return round((v - half) / peak * cap), round((v + half) / peak * cap)

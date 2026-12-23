@@ -1138,8 +1138,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     arm = sub.add_parser("arm")
     arm.add_argument("--mode", choices=("bench", "autonomy"), required=True)
-    arm.add_argument("--max-duty", type=int, default=35)
-    arm.add_argument("--max-rpm", type=float, default=75.0)
+    arm.add_argument("--max-duty", type=int, default=0)
+    arm.add_argument("--max-rpm", type=float, default=0.0)
     arm.add_argument("--confirm", action="store_true")
     arm.set_defaults(func=_cmd_arm)
 

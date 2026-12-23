@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 import threading
 import time
-from pathlib import Path
 from typing import Sequence
 
 import rclpy
@@ -33,7 +32,8 @@ from karv2_interfaces.msg import (
 from karv2_interfaces.srv import McuArm, McuConfig, McuStop, SupervisorArm
 
 from .arm_policy import arm_limits
-from .config_loader import RobotProfileSummary, load_and_validate_robot_profile
+from .config_loader import RobotProfileSummary, node_profile
+from .motion_limits import duty_pair, resolve, supports_session
 from .kinematics import (
     GATE_REASON_CALIBRATION_INCOMPLETE,
     GATE_REASON_DISARMED,
@@ -47,7 +47,6 @@ from .kinematics import (
     SkidSteerOdometry,
     evaluate_supervisor_gate,
     process_imu_raw,
-    twist_to_wheel_rpm,
     wheel_rpm_to_twist,
 )
 
@@ -90,6 +89,7 @@ class KarV2BaseSupervisorNode(Node):
         self._mcu_timeout_s = float(self.get_parameter("mcu_timeout_s").value)
 
         self._profile = self._load_profile_summary()
+        self._rpm_config_matches = False
         self._clock_mapper = MonotonicMcuClock()
         self._odom = SkidSteerOdometry(
             wheel_diameter_m=self._profile.wheel_diameter_m if self._profile else 0.070,
@@ -132,8 +132,8 @@ class KarV2BaseSupervisorNode(Node):
         self._cmd_seq: int = 0
         self._synced_config_rev: int | None = None
         self._config_sync_inflight: bool = False
-        self._session_max_duty: int = self._profile.max_duty_pct if self._profile else 35
-        self._session_max_rpm: float = self._profile.max_rpm if self._profile else 75.0
+        self._session_max_duty: int = self._profile.max_duty_pct
+        self._session_max_rpm: float = self._profile.max_rpm
         self._physical_inhibit: int = 0
 
         # TF2 observer for readiness verification
@@ -206,13 +206,8 @@ class KarV2BaseSupervisorNode(Node):
             f"publish_odom_tf={self._publish_odom_tf})"
         )
 
-    def _load_profile_summary(self) -> RobotProfileSummary | None:
-        raw_path = str(self.get_parameter("robot_profile").value).strip()
-        if not raw_path:
-            return None
-        path = Path(raw_path)
-        _, summary = load_and_validate_robot_profile(path)
-        return summary
+    def _load_profile_summary(self) -> RobotProfileSummary:
+        return node_profile(str(self.get_parameter("robot_profile").value).strip(), simulated=self._sim_mode)
 
     def _next_req_id(self) -> int:
         self._req_id += 1
@@ -305,6 +300,10 @@ class KarV2BaseSupervisorNode(Node):
                 if res is not None and res.accepted:
                     with self._lock:
                         self._odom.encoder_ppr = tuple(float(x) for x in res.encoder_ppr)
+                        self._rpm_config_matches = (
+                            res.stall_timeout_ms == self._profile.stall_timeout_ms and
+                            all(math.isclose(a, b, rel_tol=1e-6) for a, b in
+                                zip(self._odom.encoder_ppr, self._profile.encoder_ppr)))
                         self._synced_config_rev = int(res.config_rev)
             except Exception:
                 pass
@@ -547,8 +546,8 @@ class KarV2BaseSupervisorNode(Node):
             limits = arm_limits(
                 req.max_duty_pct, req.max_rpm,
                 mcu_duty=status.max_duty_pct, mcu_rpm=status.max_rpm,
-                profile_duty=self._profile.max_duty_pct if self._profile else 35,
-                profile_rpm=self._profile.max_rpm if self._profile else 75.0,
+                profile_duty=self._profile.max_duty_pct,
+                profile_rpm=self._profile.max_rpm,
             )
             if limits is None:
                 res.accepted = False
@@ -558,9 +557,17 @@ class KarV2BaseSupervisorNode(Node):
                 return res
             duty, rpm = limits
             autonomy = req.action == SupervisorArm.Request.ACTION_ARM_AUTONOMY_RPM
-            if autonomy and not status.ppr_calibrated:
+            if autonomy and (not status.ppr_calibrated or not self._profile.motion
+                             or self._synced_config_rev != status.config_rev
+                             or not self._rpm_config_matches):
                 res.accepted = False
                 res.gate_reason = GATE_REASON_CALIBRATION_INCOMPLETE
+                res.mcu_state = status.state
+                res.session_id = 0
+                return res
+            if autonomy and not supports_session(self._profile.motion, duty, rpm):
+                res.accepted = False
+                res.gate_reason = SupervisorStatus.GATE_REASON_INVALID_LIMITS
                 res.mcu_state = status.state
                 res.session_id = 0
                 return res
@@ -750,9 +757,6 @@ class KarV2BaseSupervisorNode(Node):
                 if not math.isfinite(vx) or not math.isfinite(wz):
                     vx = 0.0
                     wz = 0.0
-                if prof is not None:
-                    vx = max(-prof.max_linear_vel_mps, min(prof.max_linear_vel_mps, vx))
-                    wz = max(-prof.max_angular_vel_rad_s, min(prof.max_angular_vel_rad_s, wz))
                 self._cmd_seq += 1
                 cmd_msg = WheelCommand()
                 cmd_msg.host_stamp_ns = time.monotonic_ns()
@@ -762,27 +766,17 @@ class KarV2BaseSupervisorNode(Node):
                 cmd_msg.owner_id = self._owner_id
                 if self._autonomy_mode:
                     cmd_msg.mode = WheelCommand.MODE_VELOCITY_RPM
-                    rpms = twist_to_wheel_rpm(
-                        vx,
-                        wz,
-                        wheel_diameter_m=self._odom.wheel_diameter_m,
-                        effective_track_width_m=self._odom.effective_track_width_m,
-                        max_rpm=self._session_max_rpm,
-                    )
+                    try:
+                        resolved = resolve(prof.motion, vx, wz, self._session_max_duty, self._session_max_rpm)
+                        vx, wz, rpms = resolved.v, resolved.w, resolved.rpm
+                    except ValueError:
+                        self._gate_reason = SupervisorStatus.GATE_REASON_INVALID_LIMITS
+                        vx, wz, rpms = 0.0, 0.0, (0.0,) * 4
                     cmd_msg.duty_pct = [0, 0, 0, 0]
                     cmd_msg.target_rpm = [float(x) for x in rpms]
                 else:
                     cmd_msg.mode = WheelCommand.MODE_BENCH_DUTY
-                    max_v = max(0.05, prof.max_linear_vel_mps if prof else 0.25)
-                    v_left = vx - wz * (self._odom.effective_track_width_m / 2.0)
-                    v_right = vx + wz * (self._odom.effective_track_width_m / 2.0)
-                    dl = int(round((v_left / max_v) * self._session_max_duty))
-                    dr = int(round((v_right / max_v) * self._session_max_duty))
-                    peak = max(abs(dl), abs(dr), 1)
-                    if peak > self._session_max_duty:
-                        scale = self._session_max_duty / float(peak)
-                        dl = int(round(dl * scale))
-                        dr = int(round(dr * scale))
+                    dl, dr = duty_pair(vx, wz, prof, self._session_max_duty)
                     cmd_msg.duty_pct = [dl, dr, dl, dr]
                     cmd_msg.target_rpm = [0.0, 0.0, 0.0, 0.0]
             else:
@@ -802,12 +796,12 @@ class KarV2BaseSupervisorNode(Node):
             sup.armed = self._armed_by_supervisor
             sup.mcu_state = status.state if status else WheelState.STATE_DISARMED
             sup.owner_id = self._owner_id
-            sup.gate_reason = GATE_REASON_SIM_NO_ACTUATION if (self._sim_mode and not self._armed_by_supervisor) else gate.gate_reason
+            sup.gate_reason = GATE_REASON_SIM_NO_ACTUATION if (self._sim_mode and not self._armed_by_supervisor) else self._gate_reason
             sup.physical_inhibit = physical_inhibit
             sup.active_session_id = self._session_id
             sup.fault_flags = mcu_fault_flags
-            sup.cmd_vx_mps = float(self._cmd_vx)
-            sup.cmd_wz_rad_s = float(self._cmd_wz)
+            sup.cmd_vx_mps = float(vx) if cmd_msg is not None else 0.0
+            sup.cmd_wz_rad_s = float(wz) if cmd_msg is not None else 0.0
             sup.actual_vx_mps = float(self._actual_vx)
             sup.actual_wz_rad_s = float(self._actual_wz)
             sup.roll_rad = float(self._roll_rad)
