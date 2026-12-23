@@ -62,8 +62,11 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
             ("base_supervisor_node", ["--ros-args", "-p", "sim_mode:=true",
                                       "-p", "require_tf:=false", "-p", "publish_odom_tf:=true"]),
         ):
-            children.append(subprocess.Popen([
-                sys.executable, "-c", f"from karv2_base.{module} import main; main()", *params]))
+            # Let Python service threads yield frequently on shared CI CPUs.
+            # No simulated clock, ROS period or safety deadline is changed.
+            script = (f"from karv2_base.{module} import main; "
+                      "import sys; sys.setswitchinterval(0.0005); main()")
+            children.append(subprocess.Popen([sys.executable, "-c", script, *params]))
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
             assert all(child.poll() is None for child in children), "simulation process exited"
@@ -164,6 +167,8 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         else:
             raise AssertionError(
                 f"No fresh forward odometry, gate={sup_msgs[-1].gate_reason}, "
+                f"MCU state={mcu_status[-1].state}, last_seq={mcu_status[-1].last_cmd_seq}, "
+                f"recent targets={[(c.seq, list(c.target_rpm)) for c in wheel_cmds[-5:]]}, "
                 f"recent (x, vx)={[(m.pose.pose.position.x, m.twist.twist.linear.x) for m in odoms[-6:]]}"
             )
         assert sup_msgs[-1].armed
