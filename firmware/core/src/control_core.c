@@ -650,7 +650,7 @@ static int16_t slew_limit_duty(int16_t prev, int16_t target)
 
 void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_in, uint64_t now_ms)
 {
-    if (core == NULL || sensor_in == NULL) {
+    if (core == NULL) {
         return;
     }
 
@@ -658,6 +658,12 @@ void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_
                                     core->state == KV2_STATE_ACTIVE_DUTY ||
                                     core->state == KV2_STATE_ACTIVE_RPM ||
                                     core->state == KV2_STATE_WHEEL_TEST);
+    if (sensor_in == NULL) {
+        if (command_authority) {
+            kv2_control_latch_fault(core, KV2_FAULT_INHIBIT_TRIP, now_ms);
+        }
+        return;
+    }
     const bool configured_feedback_released =
         sensor_in->physical_inhibit_configured &&
         sensor_in->physical_inhibit == KV2_INHIBIT_RELEASED_RUN;
@@ -665,13 +671,18 @@ void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_
         kv2_control_latch_fault(core, KV2_FAULT_INHIBIT_TRIP, now_ms);
     }
 
+    /* Acquisition and control use the same MCU monotonic time base. */
+    const uint64_t sample_ms = sensor_in->stamp_us / 1000ULL;
+    const bool fresh = sensor_in->stamp_us != 0 && sample_ms <= now_ms &&
+                       now_ms - sample_ms < core->config.watchdog_ms;
+
     /* Check the output held since the previous tick, even on completion. */
     for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
         if (core->applied_duty_pct[i] == 0) {
             continue;
         }
         const int64_t count = sensor_in->encoder_count[i];
-        if (!sensor_in->encoder_valid[i] || count < core->stall_last_progress_count[i]) {
+        if (!fresh || !sensor_in->encoder_valid[i] || count < core->stall_last_progress_count[i]) {
             kv2_control_latch_fault(core, KV2_FAULT_ENCODER_HW, now_ms);
             return;
         }
@@ -826,7 +837,7 @@ void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_
         }
 
         const int16_t next_applied = slew_limit_duty(core->applied_duty_pct[i], desired);
-        if (next_applied != 0 && !sensor_in->encoder_valid[i]) {
+        if (next_applied != 0 && (!fresh || !sensor_in->encoder_valid[i])) {
             kv2_control_latch_fault(core, KV2_FAULT_ENCODER_HW, now_ms);
             return;
         }

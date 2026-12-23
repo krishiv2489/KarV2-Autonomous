@@ -74,8 +74,8 @@ static void test_config_crc_and_bounds(void)
     blob.crc32 ^= 0x1234u;
     assert(!kv2_config_from_blob(&blob, &decoded));
 
-    /* Out-of-bounds watchdog (> 350ms) -> reject */
-    cfg.watchdog_ms = 351;
+    /* Out-of-bounds watchdog (> 300ms) -> reject */
+    cfg.watchdog_ms = 301;
     assert(!kv2_config_validate(&cfg));
     cfg.watchdog_ms = 300;
     cfg.reversal_deadtime_ms = 79;
@@ -404,9 +404,7 @@ static void test_low_speed_startup_deadline_and_running_stall(void)
     kv2_control_init(&core, &cfg, true);
     Kv2ControlSensorInput sensor = released_input();
 
-    /* At 12 RPM on RL, two counts are about 492 ms apart in aggregate.  The
-     * second count is intentionally delivered on the calculated startup
-     * deadline boundary.  Progress must be evaluated before the timeout. */
+    /* One count ends startup. A second count establishes the pulse period. */
     assert(kv2_control_wheel_test(
                &core, 0x04u, KV2_TEST_MODE_RPM, 0, 12.0f, 3000, 42, false, 100) ==
            KV2_TEST_REJECT_NONE);
@@ -817,6 +815,7 @@ static void test_motion_bounds(void)
     assert(kv2_control_test_keepalive(&core, 42, 1, 120));
     assert(!kv2_control_test_keepalive(&core, 42, 1, 150));
     assert(!kv2_control_test_keepalive(&core, 42, 2, 320));
+    in.stamp_us = 320000;
     kv2_control_tick(&core, &in, 320);
     assert(core.fault_flags & KV2_FAULT_WATCHDOG);
     assert(core.wheel_test.last_result == KV2_TEST_RESULT_FAULTED);
@@ -831,19 +830,66 @@ static void test_first_pulse_only(void)
     Kv2ControlSensorInput in = released_input();
     kv2_control_init(&core, &cfg, true);
     assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_RPM, 0, 3, 3000, 42, false, 0) == 0);
+    in.stamp_us = 10000;
     tick_with_client(&core, &in, 10);
     assert(core.startup_window_ms[0] == 1156);
     in.encoder_count[0] = 1;
     in.stamp_us = 900000;
     tick_with_client(&core, &in, 900);
     assert(!core.stall_startup[0] && !core.fault_flags);
+    in.stamp_us = 1500000;
     tick_with_client(&core, &in, 1500);
     assert(core.fault_flags & KV2_FAULT_STALL_FL);
     cfg.encoder_ppr[0] = 1;
     kv2_control_init(&core, &cfg, true);
     assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_RPM, 0, 1, 5000, 42, false, 0) == 0);
+    in.stamp_us = 10000;
     tick_with_client(&core, &in, 10);
     assert(core.startup_window_ms[0] == 5000);
+}
+
+static void test_finite_boundaries(void)
+{
+    Kv2Config cfg;
+    make_low_speed_cfg(&cfg);
+    Kv2ControlCore core;
+    for (int sign = -1; sign <= 1; sign += 2) {
+        Kv2ControlSensorInput in = released_input();
+        kv2_control_init(&core, &cfg, true);
+        assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_DUTY, sign * 36, 0,
+                                       1000, 42, false, 0) == KV2_TEST_REJECT_INVALID_ARGS);
+        assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_DUTY, sign * 35, 0,
+                                       1000, 42, false, 0) == 0);
+        for (int ms = 10; ms <= 290; ms += 10) {
+            in.stamp_us = ms * 1000;
+            kv2_control_tick(&core, &in, ms);
+        }
+        kv2_control_tick(&core, &in, 299);
+        assert(core.applied_duty_pct[0] == sign * 35);
+        assert(!kv2_control_test_keepalive(&core, 42, 1, 300));
+        kv2_control_tick(&core, &in, 300);
+        assert(core.fault_flags == KV2_FAULT_WATCHDOG && kv2_control_all_zero_applied(&core));
+        assert(!kv2_control_test_keepalive(&core, 42, 2, 301));
+    }
+    for (int reason = 0; reason < 3; ++reason) {
+        kv2_control_init(&core, &cfg, true);
+        Kv2ControlSensorInput in = released_input();
+        assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_DUTY, 5, 0, 1000, 42, false, 100) == 0);
+        kv2_control_tick(&core, &in, 100);
+        assert(core.applied_duty_pct[0] > 0);
+        if (reason == 0) {
+            kv2_control_on_agent_lost(&core, 110);
+            assert(core.state == KV2_STATE_STOP_LATCHED);
+        } else if (reason == 1) {
+            kv2_control_tick(&core, NULL, 110);
+            assert(core.fault_flags & KV2_FAULT_INHIBIT_TRIP);
+        } else {
+            tick_with_client(&core, &in, 400);
+            assert(core.fault_flags & KV2_FAULT_ENCODER_HW);
+        }
+        assert(kv2_control_all_zero_applied(&core));
+        assert(!kv2_control_test_keepalive(&core, 42, 10, 410));
+    }
 }
 
 static void test_all_output_paths(void)
@@ -907,6 +953,7 @@ int main(void)
     test_wheel_test_and_agent_loss();
     test_motion_bounds();
     test_first_pulse_only();
+    test_finite_boundaries();
     test_all_output_paths();
     puts("PASS: all firmware core C control/estimator/PID/NVS-codec/safety tests");
     return 0;

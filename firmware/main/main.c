@@ -111,7 +111,7 @@ static void motor_task(void *arg)
         const uint64_t t_ms = now_ms();
 
         Kv2ControlSensorInput cin = {
-            .stamp_us = sens.stamp_us > 0u ? sens.stamp_us : (t_ms * 1000ULL),
+            .stamp_us = sens.stamp_us,
             .physical_inhibit = inhibit,
 #ifdef CONFIG_KARV2_INHIBIT_GPIO_ENABLED
             .physical_inhibit_configured = true,
