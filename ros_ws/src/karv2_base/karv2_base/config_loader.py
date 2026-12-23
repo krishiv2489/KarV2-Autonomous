@@ -142,10 +142,15 @@ def load_and_validate_robot_profile(path: Path, *, simulated: bool = False) -> t
         raise ProfileValidationError("mcu.max_duty_pct must be 1–35")
     max_rpm = float(_validate_bounded_scalar(mcu.get("max_rpm"), "mcu.max_rpm"))
 
+    if not 5 <= max_rpm <= 150:
+        raise ProfileValidationError("mcu.max_rpm must be 5–150 RPM")
+
     wheels = raw["wheels"]
     if wheels.get("order") != ["FL", "FR", "RL", "RR"]:
         raise ProfileValidationError("wheels.order must be ['FL', 'FR', 'RL', 'RR']")
     ppr = tuple(_validate_bounded_list(wheels.get("encoder_ppr"), "wheels.encoder_ppr", length=4))
+    if any(x != 0 and not 1 <= x <= 100000 for x in ppr):
+        raise ProfileValidationError("PPR must be zero or within firmware bounds")
     invert = tuple(int(v) for v in _validate_bounded_list(wheels.get("motor_invert"), "wheels.motor_invert", length=4, allow_int=True))
     kp = tuple(_validate_bounded_list(wheels.get("pid_kp"), "wheels.pid_kp", length=4))
     ki = tuple(_validate_bounded_list(wheels.get("pid_ki"), "wheels.pid_ki", length=4))
@@ -255,7 +260,7 @@ def load_and_validate_robot_profile(path: Path, *, simulated: bool = False) -> t
     )
     for section, fields in ((mcu, ("max_rpm", "max_duty_pct", "watchdog_ms",
                                    "reversal_deadtime_ms", "stall_timeout_ms")),
-                            (safety, ("max_linear_vel_mps", "max_angular_vel_rad_s"))):
+                            (safety, tuple(safety))):
         for field in fields:
             for key in ("reason", "units", "origin"):
                 if not isinstance(section[field].get(key), str) or not section[field][key].strip():
@@ -263,6 +268,8 @@ def load_and_validate_robot_profile(path: Path, *, simulated: bool = False) -> t
     evidence = raw.get("motion")
     try:
         limits = envelope(summary, evidence)
+        if limits and wheels["encoder_ppr"].get("origin") != "measured":
+            raise ProfileValidationError("loaded motion requires measured PPR")
         if simulated:
             simulated_ppr = positive(evidence.get("simulation_ppr"))
             summary = replace(summary, encoder_ppr=(simulated_ppr,) * 4)

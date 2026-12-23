@@ -311,6 +311,7 @@ safety:
     origin: "provisional"
     apply_condition: "restart_nav"
   max_tilt_roll_deg:
+    reason: "Limit lateral tilt pending measured rollover margins."
     value: 18.0
     units: "deg"
     min: 5.0
@@ -318,6 +319,7 @@ safety:
     origin: "provisional"
     apply_condition: "restart_base"
   max_tilt_pitch_deg:
+    reason: "Limit fore-aft tilt pending measured slope and braking trials."
     value: 20.0
     units: "deg"
     min: 5.0
@@ -325,6 +327,7 @@ safety:
     origin: "provisional"
     apply_condition: "restart_base"
   max_side_disagreement_mps:
+    reason: "Flag disagreement between front and rear wheels on the same side. Sensitivity at crawl speed remains unverified."
     value: 0.15
     units: "m/s"
     min: 0.03
@@ -332,6 +335,7 @@ safety:
     origin: "provisional"
     apply_condition: "restart_base"
   scan_timeout_s:
+    reason: "Reject stale obstacle data after four nominal 8 Hz scan periods."
     value: 0.50
     units: "s"
     min: 0.15
@@ -339,6 +343,7 @@ safety:
     origin: "provisional"
     apply_condition: "restart_base"
   odom_timeout_s:
+    reason: "Set the intended age limit for odometry consumers. The supervisor currently checks wheel freshness."
     value: 0.35
     units: "s"
     min: 0.10
@@ -346,6 +351,7 @@ safety:
     origin: "provisional"
     apply_condition: "restart_base"
   imu_timeout_s:
+    reason: "Require recent tilt data while tolerating occasional missed IMU updates."
     value: 0.35
     units: "s"
     min: 0.10
@@ -353,6 +359,7 @@ safety:
     origin: "provisional"
     apply_condition: "restart_base"
   cmd_timeout_s:
+    reason: "Expire host velocity input before the default MCU lease ends."
     value: 0.25
     units: "s"
     min: 0.08

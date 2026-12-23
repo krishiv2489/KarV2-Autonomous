@@ -13,6 +13,7 @@ PROFILE = Path(__file__).resolve().parents[4] / "config/robot_profile.yaml"
 def synthetic():
     raw = yaml.safe_load(PROFILE.read_text())
     raw["wheels"]["encoder_ppr"]["value"] = [20] * 4
+    raw["wheels"]["encoder_ppr"]["origin"] = "measured"
     raw["motion"]["loaded"] = dict(source="synthetic test fixture", duty_pct=35, **{
         direction: dict(min_rpm=[4] * 4, max_rpm=[14, 13, 13, 12], breakaway_duty_pct=[28] * 4)
         for direction in ("forward", "reverse")})
@@ -32,7 +33,7 @@ def test_unknown_blocks_live_only():
 
 
 @pytest.mark.parametrize("fault", ["old_caps", "duty", "rpm", "breakaway", "sparse", "weak",
-                                   "reverse", "ppr", "reason", "unsupported", "missing"])
+                                   "reverse", "ppr", "reason", "unsupported", "missing", "provisional_ppr", "fractional_ppr"])
 def test_reject_unsafe_profile(tmp_path, fault):
     raw = synthetic()
     loaded = raw["motion"]["loaded"]
@@ -53,6 +54,10 @@ def test_reject_unsafe_profile(tmp_path, fault):
         del loaded["reverse"]
     elif fault == "ppr":
         raw["wheels"]["encoder_ppr"]["value"][0] = 0
+    elif fault == "provisional_ppr":
+        raw["wheels"]["encoder_ppr"]["origin"] = "provisional"
+    elif fault == "fractional_ppr":
+        raw["wheels"]["encoder_ppr"]["value"][0] = 0.5
     elif fault == "reason":
         del raw["mcu"]["max_rpm"]["reason"]
     elif fault == "unsupported":

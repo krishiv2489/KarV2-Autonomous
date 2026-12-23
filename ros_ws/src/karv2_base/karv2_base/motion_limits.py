@@ -1,6 +1,7 @@
 """Wheel feasibility in FL/FR/RL/RR order. No ROS or device dependency."""
 from dataclasses import dataclass
 import math
+import struct
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,16 @@ class Command:
     w: float
     rpm: tuple[float, ...]
     scale: float
+
+
+def float32_ceiling(value):
+    """Smallest float32 at least as large as the positive, bounded input."""
+    packed = struct.pack(">f", value)
+    rounded = struct.unpack(">f", packed)[0]
+    if rounded >= value:
+        return rounded
+    bits = struct.unpack(">I", packed)[0]
+    return struct.unpack(">f", struct.pack(">I", bits + 1))[0]
 
 
 def positive(value):
@@ -100,7 +111,10 @@ def envelope(profile, motion, *, simulated=False):
         result = []
         for i in range(4):
             pulse_min = 60000 / (positive(ppr[i]) * (profile.stall_timeout_ms - margin))
-            low = max(lows[i], pulse_min, 1.0)
+            # Allow for float32 rounding of target, PPR and products on the MCU.
+            low = max(lows[i], pulse_min * (1 + 1e-6), 1.0)
+            if low <= rpm:
+                low = float32_ceiling(low)
             if highs[i] < rpm or low > rpm:
                 raise ValueError(f"{direction} wheel {i} cannot sustain configured RPM range")
             result.append(Band(low, rpm))
