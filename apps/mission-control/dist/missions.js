@@ -245,6 +245,25 @@
   if(dirty&&!confirm('Replace unsaved mission edits?'))return
   job=clone(M.validate(m));undo=[];dirty=false;tab=0;zoom=1;dx=dy=0;modal.close();compose();choose('select')
  }
+ on('comparePlan',()=>{
+  pauseRun()
+  if(!job.points.length)return openPanel('Compare simulations','Add a waypoint to compare route options.')
+  openPanel('Compare simulations','<p>Each option starts at home with the same stops and zones. Travel time includes turns and planned waits. Select an alternative to reset the simulation and apply it to your draft.</p><div id=compareRows></div><small>Simulated motion only. Acceleration, traction and motor limits are excluded.</small>')
+  const variants=[['Current plan',job.speed,job.back],['Lower cruise',Math.max(.02,Math.round(job.speed*75)/100),job.back],['Higher cruise',Math.min(.30,Math.round(job.speed*125)/100),job.back],[job.back?'Finish at last stop':'Return home',job.speed,!job.back]]
+  const results=variants.filter(([,speed,back],i)=>!i||speed!==job.speed||back!==job.back).map(([label,speed,back])=>{
+   const alt={...job,speed,back},goals=alt.points.slice()
+   if(back)goals.push({...home,name:'Home',action:'Visit',wait:0,home:true})
+   return {label,speed,back,route:M.plan(M.grid(layout,alt),home,goals)}
+  })
+  const longest=Math.max(1,...results.map(r=>r.route.duration))
+  results.forEach(({label,speed,back,route},i)=>{
+   const b=document.createElement('button')
+   b.disabled=!i||!!route.blocked
+   b.innerHTML='<div>'+label+' · '+f(speed)+' m/s</div><b>'+(route.blocked?'Blocked':clock(Math.ceil(route.duration)))+'</b><span style="width:'+100*route.duration/longest+'%"></span><small>'+f(route.length)+' m</small>'
+   b.onclick=()=>{modify(m=>{m.speed=speed;m.back=back},true);modal.close();note('Plan updated · Undo to restore')}
+   $('#compareRows').append(b)
+  })
+ })
  on('savePlan',()=>{
   pauseRun()
   openPanel('Save mission','<form class="mform" id="snapshot"><label>Name<input required maxlength="48" name="title" value="'+esc(job.name)+'"></label><p>Snapshots stay in this browser. Export JSON from Library for another device.</p><p id="editError"></p><button class="bright">Save snapshot</button></form>')
@@ -290,6 +309,7 @@
   job=old;dirty=true;compose(restart||done||!t);choose('select')
  })
  on('fresh',()=>{pauseRun();load({name:'New mission',speed:.12,back:false,points:[],zones:[]})})
+ $('#startPlan').addEventListener('pauseplan',pauseRun)
  on('startPlan',()=>{
   if(active)return pauseRun()
   if(done)compose()
@@ -310,7 +330,7 @@
  $('header').addEventListener('click',e=>{
   const b=e.target.closest('button')
   if(!document.body.classList.contains('planning')||!b||b.id==='missions')return
-  if(b.id==='system')pauseRun();else hide()
+  if(['system','commands'].includes(b.id))pauseRun();else hide()
  },true)
  document.addEventListener('visibilitychange',()=>{if(document.hidden)pauseRun()})
  new ResizeObserver(drawMap).observe(floor)

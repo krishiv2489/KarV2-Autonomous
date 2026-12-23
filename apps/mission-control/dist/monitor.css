@@ -16,3 +16,18 @@ footer{font-size:13px}dl{font:14px monospace;border-bottom:1px solid #213040;pad
 td,th{padding:10px 5px;border-bottom:1px solid #273746}th{color:#9aadc1;font-weight:400}td:first-child,th:first-child{text-align:left}pre{white-space:pre-wrap;max-height:175px;overflow:auto}
 @media(max-width:950px){.grid,.metrics{grid-template-columns:1fr}section{padding:12px}strong{display:block;margin:6px 0}}
 .camera{grid-column:1/-1}.camera canvas{max-height:48vh;object-fit:contain}.camera canvas[hidden]{display:none}.camera footer{margin-top:8px}
+body{background:#080b0f;font-size:16px}
+header,section{background:#10151c;border-color:#29313a}
+#health{margin-top:18px}
+#healthSummary{margin:4px 0 14px;font-size:14px}
+#lanes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 36px;margin:14px 0 17px}
+#lanes label{display:grid;grid-template-columns:150px 1fr;align-items:center}
+#lanes span{font:14px system-ui;color:#d9e7f3;text-transform:capitalize}
+#lanes div{background:#1b2733;border-radius:3px;display:flex;justify-content:end;height:14px;overflow:hidden}
+#lanes i{width:calc(100% / 90);background:#657487;box-shadow:inset 1px 0 #10151c}
+#lanes i[data-state=recent]{background:#57dbb8}
+#lanes i:is([data-state=sample],[data-state=cached]){background:#74c3fa}
+#lanes i:is([data-state=stale],[data-state=invalid]){background:#ffb45e}
+#lanes i:hover{background:white}
+#window{color:#92acc4}small{font-size:12px}
+@media(max-width:800px){#lanes{grid-template-columns:1fr}#lanes label{grid-template-columns:130px 1fr}}

@@ -1,11 +1,11 @@
-<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>KarV2 · Mission Control</title><link rel=stylesheet href=style.css><link rel=stylesheet href=lab.css><link rel=stylesheet href=twin.css><link rel="stylesheet" href="engineering.css"><link rel="stylesheet" href="missions.css"></head><body>
-<header><strong><svg width="33" height="30" viewBox="0 0 36 32"><path fill="#5befce" d="M2 2h8v12L23 2h11L5 30H2zM12 25l6-6 13 11H18z"/></svg>KarV2</strong><span class=brand>Mission Control</span><nav><button data-i="route" id="missions">Missions</button><button data-i="history" id="replay">Replay</button><button data-i="pulse" id="tele">Telemetry</button><button data-i="box" class="active" id="twin">Digital twin</button><button data-i="settings" id="engineering">Engineering</button><button data-i="list" id="system">System</button></nav><aside><a class=badge href="monitor.html" target="_blank" rel="noopener" title="Open read-only ROS monitor">ROS 2 ↗</a><span class=badge>Simulation</span><button id=settings data-i="settings" aria-label="Replay preferences"></button></aside></header>
+<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>KarV2 · Mission Control</title><link rel=stylesheet href=style.css><link rel=stylesheet href=lab.css><link rel=stylesheet href=twin.css><link rel="stylesheet" href="engineering.css"><link rel="stylesheet" href="missions.css"><meta name="theme-color" content="#090c10"><link rel=stylesheet href=studio.css></head><body>
+<header><strong><svg width="33" height="30" viewBox="0 0 36 32"><path fill="#5befce" d="M2 2h8v12L23 2h11L5 30H2zM12 25l6-6 13 11H18z"/></svg>KarV2</strong><span class=brand>Mission Control</span><nav><button data-i="route" id="missions">Missions</button><button data-i="history" id="replay">Replay</button><button data-i="pulse" id="tele">Telemetry</button><button data-i="box" class="active" id="twin">Digital twin</button><button data-i="settings" id="engineering">Engineering</button><button data-i="list" id="system">System</button></nav><aside><a class=badge href="monitor.html" target="_blank" rel="noopener" title="Open read-only ROS monitor">ROS 2</a><span class="badge sim">Simulation</span><button id="commands" title="Find a tool (Ctrl K)" aria-label="Find a tool"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15L22 22"/></svg><kbd>⌘ K</kbd></button><button id=settings data-i="settings" aria-label="Replay preferences"></button></aside></header>
 <main>
 <section class=map id=map><canvas id=scene aria-label="Simulated lab map with rover and numbered waypoints"></canvas>
-<div class=maphead><div><small>MISSION REPLAY</small><h1>Indoor Lab Run</h1></div><div class=group><button id=flat>2D</button><button class=active id=tilt>3D</button></div></div>
-<div class=tools><button data-i="layers" id=layers title="Map layers"></button><button data-i="plus" id=plus title="Zoom in"></button><button data-i="minus" id=minus title="Zoom out"></button><button data-i="focus" id=focusMap title="Recenter"></button><button data-i="expand" id=expand title="Toggle large map"></button></div>
+<div class=maphead><div><small>MISSION REPLAY</small><h1>Indoor lab run</h1></div><div class=group><button id=flat>2D</button><button class=active id=tilt>3D</button></div></div>
+<div class=tools><button id=track title="Follow rover" aria-pressed=false><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3L21 21L12 17L3 21Z"/></svg></button><button data-i="layers" id=layers title="Map layers"></button><button data-i="plus" id=plus title="Zoom in"></button><button data-i="minus" id=minus title="Zoom out"></button><button data-i="focus" id=focusMap title="Recenter"></button><button data-i="expand" id=expand title="Toggle large map"></button></div>
 <div id=options hidden></div>
-<div class=legend><span>Route</span><span>Planned</span><span>LiDAR</span></div><div class=scale>1 m</div>
+<div class=legend><span>Route</span><span>Planned</span><span>LiDAR</span></div><div class=scale>1 m</div><div id=readouts></div>
 </section>
 <div class=stack>
 <section class=camera><h2><i data-i="camera"></i>Front camera <small>Sample frame</small><button data-i="expand" title="Inspect camera" id=inspect></button></h2><div class=photo><img src="concept.png" alt="Sample lab camera view of a stop sign"></div></section>
@@ -38,7 +38,7 @@
 <path d="M187 26L200 13 213 26" fill="none" stroke="#58efd1" stroke-width="4"/>
 </svg>
 <div id=wheels></div></div>
-<div class=labfoot><span>70 mm wheels</span><span>300 mm effective track</span><span>20 pulses/rev</span></div>
+<div class=labfoot><span>70 mm wheels</span><span>300 mm effective track</span><span>20 pulses/rev · demo</span></div>
 </section>
 <div class="lab instruments">
 <section><h2><i data-i="pulse"></i>Motion <small id=motion></small></h2><div id=vitals></div></section>
@@ -57,12 +57,14 @@
 <section id=inspector><h2><i data-i=pulse></i><span id=partTitle></span><small id=kind></small></h2><div id=partData></div><p id=explain></p><button id=diagnose>Sensor diagnostics</button></section>
 </div>
 <section class=timeline>
-<div class=controls><button id=prev title="Previous event" data-i="prev"></button><button id=play title="Play" data-i="play"></button><button id=next title="Next event" data-i="next"></button><code id=clock></code><button id=rate>1×</button><button id=export data-i="download" title="Export simulated telemetry CSV"></button></div>
-<div id=graph><div id=markers></div><canvas id=chart></canvas><input type=range min=0 max=120 step=.1 value=62 aria-label="Replay position" id=seek></div>
+<div class=controls><button id=prev title="Previous event" data-i="prev"></button><button id=play title="Play" data-i="play"></button><button id=next title="Next event" data-i="next"></button><code id=clock></code><button id=rate>1×</button><button id=mark title="Add note (B)" aria-label="Add note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3H18V21L12 17L6 21Z"/></svg><span>Note</span></button>
+<button id=segment title="Set interval start (I) and end (O)"><span>Set </span> A</button><button id=clearSegment title="Clear interval" data-i="x" hidden></button>
+<button id=report data-i="pulse"><span>Run analysis</span></button><button id=export data-i="download" title="Export simulated telemetry CSV"></button></div>
+<div id=graph><div id=markers></div><output id=probe hidden></output><canvas id=chart></canvas><input type=range min=0 max=120 step=.1 value=62 aria-label="Replay position" id=seek></div>
 <div class=key>Speed <small>m/s</small><span>Simulated</span><span>Target</span><b id=speed></b></div>
 </section></main><div id="eng"></div><div id="planner">
 <div class="mhead"><div><small>MISSION PLANNER</small><input id="missionName" maxlength="48" aria-label="Mission name"></div>
-<div class="mtools"><button id="fresh" data-i="plus">New</button><button id="library" data-i="folder">Library</button><button id="savePlan" class="bright" data-i="save">Save mission</button></div></div>
+<div class="mtools"><button id="fresh" data-i="plus">New</button><button id="comparePlan" data-i="layers">Compare</button><button id="library" data-i="folder">Library</button><button id="savePlan" class="bright" data-i="save">Save mission</button></div></div>
 <div class="mgrid"><section class="mmap">
 <div id="toolbox"></div>
 <div class="fieldmap"><canvas id="floor" aria-label="Indoor lab mission editor"></canvas>
@@ -78,4 +80,4 @@
 <section class="mcontrol">
 <div class="metrics"><div><small>Mission state</small><b id="runState"></b></div><div><small>Remaining</small><b id="distance"></b></div><div><small>Time left</small><b id="eta"></b></div><div><small>Speed</small><b id="currentSpeed"></b></div></div>
 <div class="mtools"><button id="simRate">4×</button><button id="restart" title="Reset simulation" data-i="history"></button><button id="homeNow" data-i="house">Go home</button><button class="bright" id="startPlan"></button></div>
-</section></div></div><dialog><h2><span id=title></span><button id=close data-i="x" title="Close"></button></h2><article></article></dialog><script src="navigation.js"></script><script src=map.js></script><script src=app.js></script><script src=lab.js></script><script src="geometry.js"></script><script src="twin.js"></script><script src="bench.js"></script><script src="engineering.js"></script><script src="odom.js"></script><script src="missions.js"></script></body></html>
+</section></div></div><dialog><h2><span id=title></span><button id=close data-i="x" title="Close"></button></h2><article></article></dialog><script src="navigation.js"></script><script src=map.js></script><script src=app.js></script><script src=lab.js></script><script src="geometry.js"></script><script src="twin.js"></script><script src="bench.js"></script><script src="engineering.js"></script><script src="odom.js"></script><script src="missions.js"></script><script src=analysis.js></script><script src=studio.js></script></body></html>
