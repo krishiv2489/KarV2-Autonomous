@@ -116,8 +116,22 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
             cmd_pub.publish(twist)
             time.sleep(0.05)
 
-        assert odoms[-1].pose.pose.position.x > 0.05
-        assert odoms[-1].twist.twist.linear.x > 0.05
+        # Count differences can be zero on an individual short timer tick.
+        # Require both thresholds on one fresh sample while the command is
+        # still current. Do not send additional commands or renew the lease.
+        sample_index = len(odoms)
+        deadline = time.monotonic() + 0.10
+        while time.monotonic() < deadline:
+            samples = odoms[sample_index:]
+            if any(m.pose.pose.position.x > 0.05 and m.twist.twist.linear.x > 0.05 for m in samples):
+                break
+            time.sleep(0.005)
+        else:
+            raise AssertionError(
+                f"No fresh forward odometry, gate={sup_msgs[-1].gate_reason}, "
+                f"recent (x, vx)={[(m.pose.pose.position.x, m.twist.twist.linear.x) for m in odoms[-6:]]}"
+            )
+        assert sup_msgs[-1].armed
 
         # Stop service must disarm and latch STOP
         assert stop_cli.wait_for_service(timeout_sec=2.0)
