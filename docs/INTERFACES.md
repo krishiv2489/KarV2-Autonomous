@@ -92,3 +92,9 @@ Rebuild firmware, generated micro-ROS types and all Jazzy clients together. McuW
 The colcon step uses domain 81. Its aggregate includes the CTest wrappers for karv2_bringup and karv2_description as well as their individual xUnit test cases. Count pytest and xUnit cases once. In PR #1 the 34 cases plus two wrappers produced 36 entries. The explicit manual web rerun is already covered by karv2_tools.
 
 The [drive test](../ros_ws/src/karv2_base/test/test_base_ros_integration.py) named `test_sim_mcu_and_base_supervisor_end_to_end` runs separately on domain 94 with localhost discovery inside the Jazzy container. It creates a simulated MCU, a simulation-mode base supervisor and an observer. It checks invalid Twist rejection, forward odometry and the stop latch. It is outside the colcon count. The simulated request parameters are legacy test inputs, not physical limits or safety acceptance.
+
+### S1 arm limits
+
+Both the supervisor and SimMCU reject out-of-policy arm requests before granting a session. A zero limit requests the current default. The supervisor resolves each default against the tighter profile and MCU readback before forwarding. An explicit negative, non-finite or excessive limit is invalid. The supervisor reports gate reason 17 (INVALID_LIMITS) on local rejection. SimMCU and firmware use McuArm REJECT_INVALID_LIMITS. The simulator defaults to 35% and 75 RPM, matching the current configuration. This configured RPM value does not establish attainable speed.
+
+Manual HTTP retains ACTION_ARM_BENCH_DUTY and OWNER_MANUAL_BENCH. Its RPM field requests the default, and its drive output remains duty controlled. See the [S1 test matrix and future RPM proposal](SAFETY.md#s1-evidence-for-decisions-24).
