@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from karv2_base.wheels import WHEEL_MASKS, WHEEL_ORDER as WHEEL_NAMES
 from karv2_base.config_loader import (
     diff_profiles,
     load_and_validate_robot_profile,
@@ -33,7 +34,6 @@ from .calibration_math import (
     compute_wheel_diameter_from_roll,
 )
 
-WHEEL_NAMES = ("FL", "FR", "RL", "RR")
 CLI_DISCOVERY_TIMEOUT_S = 5.0
 CALIBRATION_MAX_TOPIC_AGE_S = 0.5
 MOTOR_TEST_SAMPLE_TIMEOUT_S = 5.0
@@ -211,7 +211,7 @@ def _motor_test_report(
         "service_accepted": bool(service_accepted),
         "completion_result": completion_result,
         "requested_wheel": args.wheel.upper(),
-        "wheel_mask": 1 << WHEEL_NAMES.index(args.wheel.upper()) if args.wheel.upper() != "ALL" else 15,
+        "wheel_mask": WHEEL_MASKS[args.wheel.upper()],
         "mode": "RPM" if args.rpm is not None else "DUTY",
         "duration_ms": int(args.duration_ms),
         "duty_pct": int(args.duty),
@@ -518,8 +518,7 @@ def _cmd_arm(args: argparse.Namespace) -> int:
 
 def _cmd_motor_test(args: argparse.Namespace) -> int:
     from .ros_client import KarV2RosClient
-    mask_map = {"FL": 1, "FR": 2, "RL": 4, "RR": 8, "ALL": 15}
-    mask = mask_map[args.wheel.upper()]
+    mask = WHEEL_MASKS[args.wheel.upper()]
     if not args.cancel and not args.confirm:
         print("ERROR: motor-test requires --confirm (wheels secured/lifted & physical cutoff ready).", file=sys.stderr)
         return 2
@@ -800,7 +799,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
         elif args.cal_cmd == "invert":
             inv_vals = list(updated["wheels"]["motor_invert"]["value"])
             changed = False
-            for idx, key in enumerate(("fl", "fr", "rl", "rr")):
+            for idx, key in enumerate(map(str.lower, WHEEL_NAMES)):
                 val = getattr(args, key)
                 if val is not None:
                     inv_vals[idx] = int(val)
@@ -913,7 +912,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
                     print("PID step test requires --confirm (wheels lifted/secured).", file=sys.stderr)
                     return 2
                 w_idx = WHEEL_NAMES.index(args.wheel.upper())
-                mask = 1 << w_idx
+                mask = WHEEL_MASKS[args.wheel.upper()]
                 with cli._lock:
                     cli.wheel_samples.clear()
                 t0 = time.monotonic()
@@ -1144,7 +1143,7 @@ def build_parser() -> argparse.ArgumentParser:
     arm.set_defaults(func=_cmd_arm)
 
     mt = sub.add_parser("motor-test")
-    mt.add_argument("--wheel", choices=("FL", "FR", "RL", "RR", "ALL"), default="FL")
+    mt.add_argument("--wheel", choices=tuple(WHEEL_MASKS), default="FL")
     mt.add_argument("--duty", type=_bench_duty_arg, default=20)
     mt.add_argument("--rpm", type=float, default=None)
     mt.add_argument("--duration-ms", type=int, default=500)
@@ -1155,7 +1154,7 @@ def build_parser() -> argparse.ArgumentParser:
     cal = sub.add_parser("calibrate")
     cal_sub = cal.add_subparsers(dest="cal_cmd", required=True)
     c_enc = cal_sub.add_parser("encoder")
-    c_enc.add_argument("--wheel", choices=("FL", "FR", "RL", "RR", "ALL"), default="ALL")
+    c_enc.add_argument("--wheel", choices=tuple(WHEEL_MASKS), default="ALL")
     c_enc.add_argument("--samples", type=int, default=2)
     c_enc.add_argument("--yes", action="store_true")
     c_enc.set_defaults(func=_cmd_calibrate)
@@ -1172,13 +1171,13 @@ def build_parser() -> argparse.ArgumentParser:
     c_geo.set_defaults(func=_cmd_calibrate)
 
     c_inv = cal_sub.add_parser("invert")
-    for w in ("fl", "fr", "rl", "rr"):
+    for w in map(str.lower, WHEEL_NAMES):
         c_inv.add_argument(f"--{w}", type=int, choices=(0, 1), default=None)
     c_inv.add_argument("--yes", action="store_true")
     c_inv.set_defaults(func=_cmd_calibrate)
 
     c_pid = cal_sub.add_parser("pid")
-    c_pid.add_argument("--wheel", choices=("FL", "FR", "RL", "RR", "ALL"), default="FL")
+    c_pid.add_argument("--wheel", choices=tuple(WHEEL_MASKS), default="FL")
     c_pid.add_argument("--target-rpm", type=float, default=40.0)
     c_pid.add_argument("--duration-ms", type=int, default=1500)
     c_pid.add_argument("--kp", type=float, default=None)

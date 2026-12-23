@@ -3,6 +3,8 @@ from dataclasses import dataclass
 import math
 import struct
 
+from .wheels import by_side
+
 
 @dataclass(frozen=True)
 class Band:
@@ -139,7 +141,7 @@ def resolve(limits, v, w, duty, rpm):
                 limits.max_w / abs(w) if w else 1.0)
     required = 0.0
     targets = []
-    for i, speed in enumerate(pair * 2):
+    for i, speed in enumerate(by_side(*pair)):
         target = speed * 60 / (math.pi * limits.diameter)
         if not math.isfinite(target) or (speed and not target):
             raise ValueError("invalid wheel speed")

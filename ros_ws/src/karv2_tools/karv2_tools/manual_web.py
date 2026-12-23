@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from karv2_base.wheels import WHEEL_MASKS as BENCH_WHEELS
 from karv2_base.config_loader import ProfileValidationError, load_and_validate_robot_profile
 from karv2_interfaces.msg import WheelCommand, WheelState
 from karv2_interfaces.srv import McuWheelTest, SupervisorArm
@@ -58,7 +59,6 @@ GATE_REASON_NAMES = {
     16: "PHYSICAL_INHIBIT_UNKNOWN",
     17: "INVALID_LIMITS",
 }
-BENCH_WHEELS = {"FL": 1, "FR": 2, "RL": 4, "RR": 8, "ALL": 15}
 BENCH_DURATIONS_MS = (250, 500, 1000, 2000, 5000)
 BENCH_COMPLETION_MARGIN_S = 2.0
 BENCH_RESULT_RUNNING = 1

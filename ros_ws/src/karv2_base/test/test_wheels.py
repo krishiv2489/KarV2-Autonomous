@@ -28,3 +28,34 @@ def test_reject_misconfigured_wheels(tmp_path, fault):
     path.write_text(yaml.safe_dump(raw))
     with pytest.raises(ProfileValidationError):
         load_and_validate_robot_profile(path)
+
+
+@pytest.mark.parametrize("v,w,signs", [
+    (.021, 0, (1, 1, 1, 1)),
+    (-.021, 0, (-1, -1, -1, -1)),
+    (0, .14, (-1, 1, -1, 1)),
+    (0, -.14, (1, -1, 1, -1)),
+])
+def test_logical_motion_and_odometry(v, w, signs):
+    from karv2_base.kinematics import (
+        DIR_FORWARD, DIR_REVERSE, SkidSteerOdometry, wheel_rpm_to_twist,
+    )
+    from karv2_base.motion_limits import resolve, duty_pair
+    from karv2_base.wheels import by_side
+
+    _, p = load_and_validate_robot_profile(PROFILE, simulated=True)
+    duty = by_side(*duty_pair(v, w, p, 35))
+    assert duty == tuple(s * 35 for s in signs)
+    rpm = resolve(p.motion, v, w, 35, 12).rpm
+    assert tuple(1 if r > 0 else -1 if r < 0 else 0 for r in rpm) == signs
+    assert wheel_rpm_to_twist(rpm, wheel_diameter_m=.07,
+                              effective_track_width_m=.3) == pytest.approx((v, w))
+    odom = SkidSteerOdometry(.07, .3, (200,) * 4)
+    samples = dict(boot_id=1, encoder_valid=(1,) * 4,
+                   dir_estimate=tuple(DIR_FORWARD if s > 0 else DIR_REVERSE for s in signs))
+    odom.update(**samples, mcu_stamp_us=1, encoder_count=(0,) * 4)
+    out = odom.update(**samples, mcu_stamp_us=100001, encoder_count=(2,) * 4)
+    assert out.available
+    assert tuple(1 if a > 0 else -1 for a in out.wheel_angles_rad) == signs
+    assert (out.vx_mps * v > 0 if v else out.vx_mps == 0)
+    assert (out.vyaw_rad_s * w > 0 if w else out.vyaw_rad_s == 0)

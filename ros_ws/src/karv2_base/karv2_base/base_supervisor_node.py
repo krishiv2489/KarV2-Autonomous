@@ -31,6 +31,7 @@ from karv2_interfaces.msg import (
 )
 from karv2_interfaces.srv import McuArm, McuConfig, McuStop, SupervisorArm
 
+from .wheels import by_side
 from .arm_policy import arm_limits
 from .config_loader import RobotProfileSummary, node_profile
 from .motion_limits import duty_pair, resolve, supports_session
@@ -777,7 +778,7 @@ class KarV2BaseSupervisorNode(Node):
                 else:
                     cmd_msg.mode = WheelCommand.MODE_BENCH_DUTY
                     dl, dr = duty_pair(vx, wz, prof, self._session_max_duty)
-                    cmd_msg.duty_pct = [dl, dr, dl, dr]
+                    cmd_msg.duty_pct = list(by_side(dl, dr))
                     cmd_msg.target_rpm = [0.0, 0.0, 0.0, 0.0]
             else:
                 publish_stop = False
