@@ -25,6 +25,9 @@ TOPICS = {
     'nav': ('/cmd_vel_nav', 'Twist'),
     'smoothed': ('/cmd_vel_smoothed', 'Twist'),
     'safe': ('/cmd_vel_safe', 'Twist'),
+    'speed_limit': ('/speed_limit','SpeedLimit'),
+    'tf': ('/tf','TFMessage'),
+    'static_tf': ('/tf_static','TFMessage'),
     'localization': ('/amcl_pose', 'PoseWithCovarianceStamped'),
     'wheels': ('/karv2/mcu/wheel_state', 'WheelState'),
     'mcu': ('/karv2/mcu/status', 'McuStatus'),
@@ -103,6 +106,16 @@ def project(key, m):
     if key == 'joints':
         return dict(names=list(m.name[:24]), position_rad=list(m.position[:24]),
                     velocity_rad_s=list(m.velocity[:24]))
+    if key == 'speed_limit':
+        return dict(value=m.speed_limit, units='%' if m.percentage else 'm/s', frame=m.header.frame_id)
+    if key in ('tf','static_tf'):
+        # Latest batch only. Do not imply that a complete connected TF tree exists.
+        result = {}
+        for i, edge in enumerate(m.transforms[:64]):
+            t, r = edge.transform.translation, edge.transform.rotation
+            result[f'{i+1} {edge.header.frame_id} → {edge.child_frame_id} (m, xyzw)'] = [
+                t.x, t.y, t.z, r.x, r.y, r.z, r.w]
+        return result
     if key == 'localization':
         pos = m.pose.pose.position
         return dict(frame=m.header.frame_id, x=pos.x, y=pos.y,
@@ -221,7 +234,7 @@ class Cache:
                     self.values.clear()
                     self.receipts.clear()
                 self.boot = value['boot']
-            if key in ('wheels','imu','raw_range') and self.boot is not None and str(msg.boot_id) != self.boot:
+            if key in ('wheels','imu','raw_range') and self.boot is not None and str(getattr(msg, 'boot_id', None)) != self.boot:
                 value = None
             stamps = self.receipts.setdefault(key, deque(maxlen=200))
             if stamps and received-stamps[-1] > 2:
@@ -240,13 +253,13 @@ class Cache:
                     continue
                 stamp, data, seq = self.values[key]
                 age = now-stamp
-                state = 'invalid' if data is None else 'cached' if key=='map' else (
+                state = 'invalid' if data is None else 'cached' if key in ('map','static_tf') else (
                     'stale' if age > (2 if key in ('mission','mcu','stop') else 1) else 'recent')
                 row = dict(topic=topic, state=state, age=round(age, 2), seq=seq)
                 stamps = self.receipts[key]
                 if len(stamps) >= 2 and stamps[-1] > stamps[0] and age <= 2:
                     row['receipt_hz'] = round((len(stamps)-1)/(stamps[-1]-stamps[0]), 2)
-                if state == 'recent' or (state == 'cached' and include_map):
+                if state == 'recent' or (state == 'cached' and (include_map or key=='static_tf')):
                     row['data'] = data
                 result[key] = row
             return result
@@ -321,6 +334,8 @@ def subscribe(node, cache, camera=False):
     from diagnostic_msgs.msg import DiagnosticArray
     from geometry_msgs.msg import Twist, PoseWithCovarianceStamped
     from std_msgs.msg import Bool
+    from nav2_msgs.msg import SpeedLimit
+    from tf2_msgs.msg import TFMessage
     from karv2_interfaces.msg import (WheelState, McuStatus, SupervisorStatus, MissionStatus,
                                       ImuRaw, WheelCommand, RangeSample)
     types = locals().copy()
@@ -328,7 +343,7 @@ def subscribe(node, cache, camera=False):
         if key == 'camera' and not camera:
             continue
         qos = qos_profile_sensor_data
-        if key == 'map':
+        if key in ('map','static_tf'):
             qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
         node.create_subscription(types[name], topic, partial(cache.receive, key), qos)

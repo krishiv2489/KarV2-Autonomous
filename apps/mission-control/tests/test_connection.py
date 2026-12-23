@@ -54,6 +54,18 @@ class Connection(TestCase):
         t[0]+=5
         self.assertNotIn('receipt_hz',c.snapshot()['tof'])
 
+    def test_transform_and_speed_limit(self):
+        c = Cache()
+        v = Msg(x=1.,y=2.,z=3.,w=1.)
+        edge = Msg(header=Msg(frame_id='odom'),child_frame_id='base',
+                   transform=Msg(translation=v,rotation=v))
+        c.receive('static_tf',Msg(transforms=[edge]))
+        row = c.snapshot()['static_tf']
+        self.assertEqual(row['state'],'cached')
+        self.assertEqual(list(row['data'].values())[0], [1.,2.,3.,1.,2.,3.,1.])
+        self.assertEqual(project('speed_limit',Msg(header=edge.header,percentage=False,
+                                                    speed_limit=.1))['units'],'m/s')
+
     def test_boot_and_fault(self):
         class Status:
             FAULT_STALL_RL=32
