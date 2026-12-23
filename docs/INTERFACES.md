@@ -1,48 +1,81 @@
-# KarV2-Autonomous Frozen Interface Contract
+# KarV2 interfaces · ROS 2 Jazzy
 
-All MCU-host interfaces are defined once in `ros_ws/src/karv2_interfaces` and compiled identically by both ROS 2 Jazzy (`colcon`) and ESP-IDF 5.5 (`micro_ros_espidf_component` via `firmware/extra_ros_packages/karv2_interfaces`). All MCU messages use fixed-size primitives (zero heap strings or dynamic arrays).
+This describes the code audited at 701886f. [Decisions](DECISIONS.md) specifies pending S1 and B2 changes. [Handoff](HANDOFF.md) records historical measurements. A nominal rate is a schedule, never evidence of current hardware performance.
 
-## 1. Topics
+## Transport and ownership
 
-| Topic | Type | Direction | QoS | Rate (Nominal) | Measured CDR Size |
-|---|---|---|---|---|---|
-| `/karv2/mcu/wheel_command` | `karv2_interfaces/msg/WheelCommand` | Base -> MCU | Reliable | 20 Hz | 48 bytes |
-| `/karv2/mcu/wheel_state` | `karv2_interfaces/msg/WheelState` | MCU -> Base | Best Effort | 25 Hz (40 ms) | 160 bytes |
-| `/karv2/mcu/imu` | `karv2_interfaces/msg/ImuRaw` | MCU -> Base | Best Effort | 40 Hz (25 ms) | 68 bytes |
-| `/karv2/mcu/status` | `karv2_interfaces/msg/McuStatus` | MCU -> Base | Reliable | 4 Hz (250 ms) | 84 bytes |
-| `/wheel/odom` | `nav_msgs/msg/Odometry` | Base -> EKF | Reliable | ~25 Hz | — |
-| `/imu/data_raw` | `sensor_msgs/msg/Imu` | Base -> EKF | Reliable | ~40 Hz | — |
-| `/joint_states` | `sensor_msgs/msg/JointState` | Base -> RSP | Reliable | ~25 Hz | — |
-| `/scan` | `sensor_msgs/msg/LaserScan` | LiDAR -> Nav2/SLAM | Best Effort | 5–10 Hz | — |
-| `/cmd_vel_nav` | `geometry_msgs/msg/Twist` | Nav2 -> Smoother | Reliable | 10 Hz | — |
-| `/cmd_vel_smoothed` | `geometry_msgs/msg/Twist` | Smoother -> CollisionMon | Reliable | 15 Hz | — |
-| `/cmd_vel_safe` | `geometry_msgs/msg/Twist` | CollisionMon -> Base | Reliable | 15 Hz | — |
-| `/karv2/supervisor/status` | `karv2_interfaces/msg/SupervisorStatus` | Base -> Mission/Tools | Reliable | 20 Hz | — |
-| `/karv2/mission/status` | `karv2_interfaces/msg/MissionStatus` | Mission -> Tools | Reliable | 10 Hz | — |
+The canonical [messages](../ros_ws/src/karv2_interfaces/msg) and [services](../ros_ws/src/karv2_interfaces/srv) are shared with ESP-IDF via the firmware symlink. Rebuild both sides after changing definitions. MCU transport is micro-ROS XRCE-DDS over UART0, default 460800 baud, through the Pi agent. No serial-line commissioning protocol is active in this build.
 
-`SupervisorStatus.physical_inhibit` mirrors the MCU's physical inhibit
-feedback: `UNKNOWN=0`, `ASSERTED_STOP=1`, and `RELEASED_RUN=2`. Live
-autonomous arming and the motion gate require `RELEASED_RUN`; the MCU enable
-command or a missing/unknown feedback signal is never treated as proof that
-the independent cutoff path is safe. Simulation explicitly has no actuator and
-uses a synthetic safe value only inside the simulation supervisor path.
+The [launch file](../ros_ws/src/karv2_bringup/launch/karv2_bringup.launch.py) selects live or simulated publishers. Do not share a ROS domain between them. The simulator substitutes for MCU endpoints. It uses a 40 Hz physics step for wheel and IMU output, 4 Hz status and optional 8 Hz scan. Its feedback and timing establish no physical safety state.
 
-### Serial Bandwidth Budget Analysis (Measured CDR Sizes)
+## Topics
 
-Assuming ~32 bytes XRCE-DDS + HDLC framing overhead per message:
-- **115200 baud (11,520 B/s raw)**: 50/50/5/20 Hz requires 16,780 B/s (**145%**, exceeds link). At 115200 baud, rates MUST be throttled (`<= 15/20/2/15 Hz`).
-- **460800 baud (46,080 B/s raw, configured default)**:
-  - Default `25 Hz WheelState + 40 Hz ImuRaw + 4 Hz McuStatus + 20 Hz WheelCommand`: ~10,864 B/s (**23.6%** utilization).
-  - Full `50 Hz WheelState + 50 Hz ImuRaw + 5 Hz McuStatus + 20 Hz WheelCommand`: 16,780 B/s (**36.4%** utilization, well under 75% budget).
+Root namespace shown. Types use package/msg/Name. R means reliable, BE means best effort. For external drivers, distinguish subscription compatibility from offered QoS. All rates are nominal Hz unless indicated. Services and events have no periodic guarantee.
 
-## 2. Services
+| Name | Type | Publisher → subscriber | Delivery and cadence |
+|---|---|---|---|
+| `/karv2/mcu/wheel_command` | karv2_interfaces/msg/WheelCommand | karv2_base → karv2_mcu | R, active session on 20 Hz tick plus transition messages |
+| `/karv2/mcu/wheel_state` | karv2_interfaces/msg/WheelState | MCU → base, tools | BE, 25 (40 ms) |
+| `/karv2/mcu/imu` | karv2_interfaces/msg/ImuRaw | MCU → base, tools | BE, 40 target, ≥25 ms between scheduled sends and new sequence required |
+| `/karv2/mcu/status` | karv2_interfaces/msg/McuStatus | MCU → base, tools | R, 4 (250 ms) |
+| `/karv2/supervisor/status` | karv2_interfaces/msg/SupervisorStatus | base → tools, mission | R, 20 default control tick |
+| `/diagnostics` | diagnostic_msgs/msg/DiagnosticArray | base → diagnostics consumers | R, 1 |
+| `/imu/data_raw` | sensor_msgs/msg/Imu | base → EKF | R, per usable stamped sample |
+| `/wheel/odom` | nav_msgs/msg/Odometry | base → EKF | R, per available wheel estimate |
+| `/joint_states` | sensor_msgs/msg/JointState | base → robot_state_publisher | R, same estimate as wheel odometry |
+| `/odometry/filtered` | nav_msgs/msg/Odometry | EKF → base, mission | 30 target, reliable subscribers |
+| `/scan` | sensor_msgs/msg/LaserScan | LiDAR or simulator → base, tools, navigation | Sensor-data subscribers, live target 10 |
+| `/karv2/cmd_vel_manual` | geometry_msgs/msg/Twist | tools → base | R, manual input events, browser repeats at 120 ms while held |
+| `/cmd_vel_nav` | geometry_msgs/msg/Twist | controller or behavior → velocity smoother | 10 configured controller/behavior cycles |
+| `/cmd_vel_smoothed` | geometry_msgs/msg/Twist | smoother → collision monitor | 15 configured smoothing cycles |
+| `/cmd_vel_safe` | geometry_msgs/msg/Twist | collision monitor → base | R subscriber, conditional output, no fixed rate |
+| `/amcl_pose` | geometry_msgs/msg/PoseWithCovarianceStamped | AMCL → mission | On localization updates |
+| `/karv2/mission/status` | karv2_interfaces/msg/MissionStatus | mission → tools | R, 10 Hz tick |
+| `/speed_limit` | nav2_msgs/msg/SpeedLimit | mission → navigation | R, when a speed-limit action occurs, absolute m/s |
+| `/camera/image_raw` | sensor_msgs/msg/Image | external publisher → optional detector | Configurable input, reliable subscription, rate UNKNOWN |
+| `/karv2/perception/stop_sign_confirmed` | std_msgs/msg/Bool | detector → mission | R, image callback driven |
+| `/tf`, `/tf_static` | tf2_msgs/msg/TFMessage | transform owners → TF listeners | Dynamic updates and transient-local fixed transforms respectively |
 
-| Service | Type | Purpose |
+Hardware scheduling is in [sdkconfig.defaults](../firmware/sdkconfig.defaults) and [main.c](../firmware/main/main.c). The sensor and control tasks each target 10 ms. The executor, UART traffic and sequence checks affect observed publication intervals. Host diagnostic targets in [robot_profile.yaml](../config/robot_profile.yaml) do not reprogram the firmware. [Base callbacks](../ros_ws/src/karv2_base/karv2_base/base_supervisor_node.py) can reject samples. Measure before and after filtering separately.
+
+### Serial budget
+
+At 8N1, 460800 baud corresponds to 46,080 wire bytes/s per direction before framing. Recompute serialized sizes from the built messages using [the serialization test](../ros_ws/src/karv2_tools/test/test_calibration_and_cli.py) and [budget helper](../ros_ws/src/karv2_tools/karv2_tools/calibration_math.py). The default telemetry terms are 25 × WheelState, 40 × ImuRaw and 4 × McuStatus per second. The opposite direction carries up to the nominal 20 × WheelCommand plus transitions. Include framing, retries, services and traffic bursts when validating. Serialized message length alone cannot establish utilization or a safe rate. No new wire capture was made.
+
+## Services and action
+
+| Endpoint | Type | Meaning |
 |---|---|---|
-| `/karv2/mcu/arm` | `karv2_interfaces/srv/McuArm` | Exclusive arm with mode (`IDLE`, `BENCH_DUTY`, `AUTONOMY_RPM`), owner ID, session ID, `expected_config_rev`, and bounded limits. |
-| `/karv2/mcu/stop` | `karv2_interfaces/srv/McuStop` | Immediate zero + optional `latch_stop` or `clear_latch_and_fault`. |
-| `/karv2/mcu/config` | `karv2_interfaces/srv/McuConfig` | Read, RAM stage, NVS dual-slot CRC commit, or reset defaults (refused if armed/moving or rev mismatch). |
-| `/karv2/mcu/wheel_test` | `karv2_interfaces/srv/McuWheelTest` | Firmware-owned finite duration `[50, 5000] ms` wheel test (wheel bitmask FL=1, FR=2, RL=4, RR=8) with cancel. |
-| `/karv2/supervisor/arm` | `karv2_interfaces/srv/SupervisorArm` | Operator/Mission arm/disarm/stop/clear authority through single base supervisor. |
-| `/karv2/supervisor/stop` | `std_srvs/srv/Trigger` | Supervisor + MCU stop latch. |
-| `/karv2/mission/command` | `karv2_interfaces/srv/MissionCommand` | Explicit mission `PREPARE`, `START`, `ABORT`, `RESET`. |
+| `/karv2/mcu/arm` | karv2_interfaces/srv/McuArm | Base requests mode, owner, session, revision and limits |
+| `/karv2/mcu/stop` | karv2_interfaces/srv/McuStop | MCU stop, latch or clear handling |
+| `/karv2/mcu/config` | karv2_interfaces/srv/McuConfig | Read, stage RAM, commit NVS or reset defaults. Inspect acceptance, rejection reason, revision, generation and persistence. |
+| `/karv2/mcu/wheel_test` | karv2_interfaces/srv/McuWheelTest | Finite duty or RPM request or cancellation. Current duration field accepts 50–5000 ms. See safety gap below. |
+| `/karv2/supervisor/arm` | karv2_interfaces/srv/SupervisorArm | Manual or autonomy authority, disarm, stop latch or clear |
+| `/karv2/supervisor/stop` | std_srvs/srv/Trigger | Supervisor stop request |
+| `/karv2/mission/command` | karv2_interfaces/srv/MissionCommand | Prepare, start, abort or reset |
+| `/lifecycle_manager_navigation/is_active` | std_srvs/srv/Trigger | Mission checks navigation lifecycle readiness |
+| `/navigate_to_pose` | nav2_msgs/action/NavigateToPose | Mission action client. Relative name resolves here in the root namespace. |
+
+A successful transport call is distinct from request acceptance and completion. For a finite test, correlate the response request ID, fresh samples from the same boot, wheel mask, active flag and terminal result. McuStatus has no terminal request ID. An old COMPLETED value alone is insufficient.
+
+## Frames, units and identity
+
+- ROS axes are +X forward, +Y left and +Z up. Positive yaw is counterclockwise viewed from above. Twist uses linear.x in m/s and angular.z in rad/s. Position is in metres, angles in radians and quaternion components dimensionless.
+- Mapping or localization owns `map → odom` according to launch mode. EKF owns `odom → base_footprint` when enabled. Standard bringup disables the base TF broadcaster. Bench mode does not guarantee this transform. Wheel odometry names odom as parent and base_footprint as child.
+- [Robot description](../ros_ws/src/karv2_description/urdf/karv2.urdf.xacro) fixes base_footprint → base_link, base_link → imu_link and base_link → laser_mount_link → laser. Scan ranges are metres and angles radians. IMU acceleration is m/s², angular velocity rad/s and temperature °C. Preserve raw sensor counts separately. Raw IMU orientation is unavailable.
+- Canonical order is FL, FR, RL, RR. Mask bits are 1, 2, 4, 8. Joint names are front_left_wheel_joint, front_right_wheel_joint, rear_left_wheel_joint and rear_right_wheel_joint. Joint position and velocity are rad and rad/s. Motor targets and observations use wheel RPM. Signed duty is percent. PPR means pulses per wheel revolution. Pulse frequency is Hz.
+- Check encoder_valid, rpm_valid and dir_estimate per wheel. Single-channel pulses cannot establish coasting direction. UNKNOWN is distinct from zero. Motor polarity is applied at the hardware boundary.
+- MCU timestamps are microseconds within a boot. Use boot_id and per-stream sample_seq to detect resets and duplicates. Wheel and IMU sequences advance at acquisition, so publication gaps do not directly count dropped packets. Base maps accepted timestamps into ROS header time. WheelCommand.host_stamp_ns and supervisor and mission stamp_ns use host monotonic nanoseconds. Do not subtract them from ROS wall time. Leases, command ages, watchdog, reversal delay and stall timeout are milliseconds. Profile freshness windows are seconds.
+- Config revision, persisted generation, calibration validity, session ID, sequence and fault flags have distinct meanings. A YAML metadata revision does not prove MCU equality. Reconcile readback before accepting calibration.
+
+## Motion authority
+
+Manual HTTP uses the [existing tools server](../ros_ws/src/karv2_tools/karv2_tools/manual_web.py). GET /api/status reads state. POST routes under /api cover heartbeat, arm, drive, release, stop, clear and bench authorization, start and cancel. The browser polls status every 500 ms and sends a heartbeat every 400 ms. Neither interval is the MCU lease. Normal manual and autonomy traffic passes through the base. Autonomy consumes collision-monitored velocity.
+
+GPIO23 commands enable. GPIO4 independently reports UNKNOWN=0, ASSERTED_STOP=1 or RELEASED_RUN=2. Normal live authority requires RELEASED_RUN. The supervisor mirrors reported feedback. Simulation is not physical evidence.
+
+**B1 safety gap.** The current finite wheel-test service has a separate deadline, permits unconfigured UNKNOWN and has a direct-duty exception above the normal 35% profile. The stall check does not cover every duty mode. The existing configuration still carries stall_min_delta_counts. These legacy paths do not meet [S1 requirements](DECISIONS.md). Keep powered testing blocked. CI success does not authorize operation.
+
+## Software verification
+
+[CI](../.github/workflows/ci.yml) runs the isolated native C model and Jazzy workspace tests. The manual HTTP suite uses a fake ROS client and is also invoked explicitly. The separate ROS test that issues arm and drive requests is excluded. No firmware flash, hardware bringup, end-to-end driving or physical interlock verification occurs.
