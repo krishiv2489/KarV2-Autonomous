@@ -44,6 +44,24 @@ jobs:
           test firmware/extra_ros_packages/karv2_interfaces -ef ros_ws/src/karv2_interfaces
           unset IDF_PATH ROS_DISTRO AMENT_PREFIX_PATH
           bash scripts/build_all.sh --mode firmware
+      - name: Verify built target, toolchain and linked ROS interfaces
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          import pathlib
+          import re
+          import subprocess
+
+          project = json.loads(pathlib.Path("firmware/build/project_description.json").read_text())
+          manifest = json.loads(pathlib.Path("artifacts/firmware_manifest.json").read_text())
+          component = "firmware/components/micro_ros_espidf_component"
+          revision = subprocess.check_output(["git", "-C", component, "rev-parse", "HEAD"], text=True).strip()
+          print("Target", project["target"], "ESP-IDF", project["idf_ver"], "micro-ROS", revision)
+          if project["target"] != "esp32" or not re.fullmatch(r"v?5[.]5[.]7", project["idf_ver"]):
+              raise SystemExit("Expected ESP32 built with ESP-IDF 5.5.7")
+          if revision != manifest["microros_component_sha"]:
+              raise SystemExit("Unexpected micro-ROS component revision")
+          PYTHON
           test -s firmware/build/karv2_autonomous_mcu.bin
           test -s firmware/components/micro_ros_espidf_component/libmicroros.a
           grep -Fm1 karv2_interfaces firmware/build/karv2_autonomous_mcu.map
@@ -132,4 +150,4 @@ jobs:
           fi
           test "$ROS_DOMAIN_ID" = 94
           test "$ROS_AUTOMATIC_DISCOVERY_RANGE" = LOCALHOST
-          python3 -m pytest -v src/karv2_base/test/test_base_ros_integration.py::test_sim_mcu_and_base_supervisor_end_to_end
+          python3 -m pytest -v src/karv2_base/test/test_base_ros_integration.py
