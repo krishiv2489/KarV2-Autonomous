@@ -1,3 +1,4 @@
+#include "karv2/imu.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -1129,11 +1130,41 @@ static void test_wheel_polarity_once(void)
     assert(!kv2_bridge_duty(20, 2, &directed) && directed == 0);
 }
 
+static void test_imu_decode_and_identity(void)
+{
+    assert(kv2_imu_type(true, 0x68) == KV2_MPU6050);
+    assert(kv2_imu_type(true, 0x70) == KV2_MPU6500);
+    assert(!kv2_imu_type(false, 0x70) && !kv2_imu_type(true, 0xff));
+    const uint8_t bytes[] = {0x40,0, 0xc0,0, 0,0, 0,0, 0,131, 0xff,125, 0,0};
+    int16_t a[3], g[3], t;
+    float m[3], r[3], c;
+    assert(!kv2_imu_decode(0x70, NULL, a,g,&t,m,r,&c));
+    assert(kv2_imu_decode(0x70, bytes, a,g,&t,m,r,&c));
+    assert(m[0] == 9.80665f && m[1] == -m[0] && m[2] == 0 && c == 21);
+    assert(fabsf(r[0]-0.017453293f)<1e-6f && r[1] == -r[0] && r[2] == 0);
+    assert(kv2_imu_decode(0x68, bytes, a,g,&t,m,r,&c) && c == 36.53f);
+}
+
+static void test_imu_deadlines(void)
+{
+    uint64_t next = 25, last = 0;
+    uint32_t missed = 0, old = 0, current = 0;
+    for (uint64_t now = 10; now <= 10000; now += 10) {
+        if (now - last >= 25) { last = now; ++old; }
+        if (kv2_due(now, &next, 25, &missed)) ++current;
+    }
+    assert(old == 333 && current == 400 && !missed);
+    assert(kv2_due(10101, &next, 25, &missed) && missed == 3 && next == 10125);
+    assert(!kv2_due(10101, &next, 25, &missed));
+}
+
 int main(void)
 {
     test_config_crc_and_bounds();
     test_rpm_estimator_sparse_and_reset();
     test_wheel_polarity_once();
+    test_imu_decode_and_identity();
+    test_imu_deadlines();
     test_arm_watchdog_reversal_and_stop();
     test_closed_loop_pid_and_stall_and_inhibit();
     test_low_speed_rpm_startup_and_sparse_regulation();

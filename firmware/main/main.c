@@ -1,3 +1,4 @@
+#include "karv2/imu.h"
 #include <inttypes.h>
 #include <math.h>
 #include <stdbool.h>
@@ -625,10 +626,11 @@ static void uros_task(void *arg)
     memset(&entities, 0, sizeof(entities));
 
     uint64_t last_wheel_pub_ms = 0;
-    uint64_t last_imu_pub_ms = 0;
+    uint64_t next_imu_ms = 0;
     uint64_t last_status_pub_ms = 0;
     uint64_t last_ping_ms = 0;
     uint32_t last_imu_seq = 0;
+    uint32_t missed = 0;
     uint32_t pub_fail_streak = 0;
 
     for (;;) {
@@ -645,7 +647,7 @@ static void uros_task(void *arg)
         case UROS_AGENT_AVAILABLE:
             if (create_uros_entities(&entities)) {
                 last_wheel_pub_ms = t_ms;
-                last_imu_pub_ms = t_ms;
+                next_imu_ms = now_ms() + CONFIG_KARV2_IMU_PERIOD_MS;
                 last_status_pub_ms = t_ms;
                 last_ping_ms = t_ms;
                 pub_fail_streak = 0;
@@ -671,24 +673,31 @@ static void uros_task(void *arg)
             if (t_ms - last_wheel_pub_ms >= CONFIG_KARV2_WHEEL_STATE_PERIOD_MS) {
                 last_wheel_pub_ms = t_ms;
                 if (rcl_publish(&entities.pub_wheel_state, &s_wheel_state_msg, NULL) != RCL_RET_OK) {
+                    s_status_msg.wheel_publish_errors++;
                     pub_fail_streak++;
                 } else {
                     pub_fail_streak = 0;
                 }
             }
-            if (t_ms - last_imu_pub_ms >= CONFIG_KARV2_IMU_PERIOD_MS &&
-                sens.sample_seq != last_imu_seq) {
-                last_imu_pub_ms = t_ms;
-                last_imu_seq = sens.sample_seq;
-                if (rcl_publish(&entities.pub_imu, &s_imu_msg, NULL) != RCL_RET_OK) {
-                    pub_fail_streak++;
+            if (kv2_due(now_ms(), &next_imu_ms, CONFIG_KARV2_IMU_PERIOD_MS, &missed)) {
+                s_status_msg.imu_missed_slots = missed;
+                if (!sens.stamp_us || sens.sample_seq == last_imu_seq) {
+                    s_status_msg.imu_no_sample++;
                 } else {
-                    pub_fail_streak = 0;
+                    last_imu_seq = sens.sample_seq;
+                    s_imu_msg.publish_stamp_us = now_us();
+                    if (rcl_publish(&entities.pub_imu, &s_imu_msg, NULL) != RCL_RET_OK) {
+                        s_status_msg.imu_publish_errors++;
+                        pub_fail_streak++;
+                    } else {
+                        pub_fail_streak = 0;
+                    }
                 }
             }
             if (t_ms - last_status_pub_ms >= CONFIG_KARV2_STATUS_PERIOD_MS) {
                 last_status_pub_ms = t_ms;
                 if (rcl_publish(&entities.pub_status, &s_status_msg, NULL) != RCL_RET_OK) {
+                    s_status_msg.status_publish_errors++;
                     pub_fail_streak++;
                 } else {
                     pub_fail_streak = 0;

@@ -1,3 +1,4 @@
+#include "karv2/imu.h"
 #include "sensors_hw.h"
 
 #include <string.h>
@@ -10,15 +11,6 @@ static const int k_encoder_pins[KV2_WHEEL_COUNT] = {
     [KV2_WHEEL_RL] = KV2_ENC_RL_GPIO,
     [KV2_WHEEL_RR] = KV2_ENC_RR_GPIO,
 };
-
-static const float k_accel_scale_m_s2 = 9.80665f / 16384.0f;
-static const float k_gyro_scale_rad_s = (float)(3.14159265358979323846 / 180.0) / 131.0f;
-
-static int16_t read_be16(const uint8_t *bytes)
-{
-    const uint16_t raw = ((uint16_t)bytes[0] << 8) | bytes[1];
-    return (int16_t)raw;
-}
 
 static esp_err_t imu_write(Kv2SensorContext *ctx, uint8_t reg, uint8_t value)
 {
@@ -117,15 +109,11 @@ static bool init_imu(Kv2SensorContext *ctx)
     }
 
     uint8_t identity = 0;
-    if (imu_read(ctx, 0x75, &identity, 1) != ESP_OK) {
-        return false;
-    }
-    if (identity != 0x68 && identity != 0x70) {
-        return false;
-    }
-
+    const bool read_ok = imu_read(ctx, 0x75, &identity, 1) == ESP_OK;
+    const Kv2Imu kind = kv2_imu_type(read_ok, identity);
     ctx->snapshot.imu_identity = identity;
     ctx->snapshot.imu_address = (uint8_t)addr;
+    if (!kind) return false;
 
     /* Verified MPU6050/MPU6500 register initialization sequence (±2g, ±250 dps, DLPF ~42 Hz). */
     if (imu_write(ctx, 0x6B, 0x01) != ESP_OK) return false;
@@ -134,10 +122,14 @@ static bool init_imu(Kv2SensorContext *ctx)
     if (imu_write(ctx, 0x1A, 0x03) != ESP_OK) return false;
     if (imu_write(ctx, 0x1B, 0x00) != ESP_OK) return false;
     if (imu_write(ctx, 0x1C, 0x00) != ESP_OK) return false;
-    if (identity == 0x70 && imu_write(ctx, 0x1D, 0x03) != ESP_OK) {
+    if (kind == KV2_MPU6500 && imu_write(ctx, 0x1D, 0x03) != ESP_OK) {
         return false;
     }
-    return true;
+    /* Do not publish scaled readings if the range registers did not stick. */
+    uint8_t settings[4] = {0};
+    if (imu_read(ctx, 0x1A, settings, kind == KV2_MPU6500 ? 4 : 3) != ESP_OK) return false;
+    return (settings[0] & 7) == 3 && (settings[1] & 0x1b) == 0 &&
+           (settings[2] & 0x18) == 0 && (kind != KV2_MPU6500 || (settings[3] & 15) == 3);
 }
 
 static void sensor_task(void *arg)
@@ -178,23 +170,9 @@ static void sensor_task(void *arg)
         if (ctx->imu_initialized) {
             uint8_t d[14] = {0};
             if (imu_read(ctx, 0x3B, d, sizeof(d)) == ESP_OK) {
-                sample.accel_raw[0] = read_be16(&d[0]);
-                sample.accel_raw[1] = read_be16(&d[2]);
-                sample.accel_raw[2] = read_be16(&d[4]);
-                sample.temp_raw = read_be16(&d[6]);
-                sample.gyro_raw[0] = read_be16(&d[8]);
-                sample.gyro_raw[1] = read_be16(&d[10]);
-                sample.gyro_raw[2] = read_be16(&d[12]);
-                for (int i = 0; i < 3; ++i) {
-                    sample.accel_m_s2[i] = (float)sample.accel_raw[i] * k_accel_scale_m_s2;
-                    sample.gyro_rad_s[i] = (float)sample.gyro_raw[i] * k_gyro_scale_rad_s;
-                }
-                if (sample.imu_identity == 0x70) {
-                    sample.temperature_c = (float)sample.temp_raw / 333.87f + 21.0f;
-                } else {
-                    sample.temperature_c = (float)sample.temp_raw / 340.0f + 36.53f;
-                }
-                sample.imu_valid = true;
+                sample.imu_valid = kv2_imu_decode(sample.imu_identity, d, sample.accel_raw,
+                    sample.gyro_raw, &sample.temp_raw, sample.accel_m_s2,
+                    sample.gyro_rad_s, &sample.temperature_c);
             } else {
                 sample.imu_valid = false;
                 sample.imu_error_count++;
