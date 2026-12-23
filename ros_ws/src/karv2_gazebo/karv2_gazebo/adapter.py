@@ -2,6 +2,7 @@
 import math
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.clock import Clock, ClockType
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu, JointState, LaserScan
@@ -22,6 +23,8 @@ def nanos(header):
 class GazeboMCU(KarV2SimMcuNode):
     def __init__(self):
         super().__init__(external_physics=True)
+        self.declare_parameter("laser_frame_id", "laser")
+        self._laser_frame = self.get_parameter("laser_frame_id").value
         self._boot_id = 0xB5000001
         self._enc = Encoders()
         self._drive = Drive()
@@ -55,7 +58,7 @@ class GazeboMCU(KarV2SimMcuNode):
 
     def _scan(self, msg):
         if msg.ranges and self._record("scan", msg):
-            msg.header.frame_id = "laser"
+            msg.header.frame_id = self._laser_frame
             self._scan_pub.publish(msg)
 
     def _imu(self, msg):
@@ -111,6 +114,8 @@ def main():
     node = GazeboMCU()
     try:
         rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
     finally:
         node.destroy_node()
         rclpy.try_shutdown()

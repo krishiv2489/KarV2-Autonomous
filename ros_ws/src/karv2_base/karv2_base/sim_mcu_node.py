@@ -63,6 +63,7 @@ class KarV2SimMcuNode(Node):
         self._laser_dx = float(self.get_parameter("laser_offset_x_m").value)
 
         self._lock = threading.Lock()
+        self._external_physics = external_physics
         self._boot_id = 0x51A00001
         self._start_ns = time.monotonic_ns()
         self._sample_seq = 0
@@ -216,7 +217,7 @@ class KarV2SimMcuNode(Node):
             res.request_id = req.request_id
             res.config_rev = self._config_rev
             res.config_generation = self._config_gen
-            res.persisted = True
+            res.persisted = not self._external_physics
             res.encoder_ppr = list(self._ppr)
             res.motor_invert = list(self._invert)
             res.pid_kp = list(self._pid_kp)
@@ -351,13 +352,13 @@ class KarV2SimMcuNode(Node):
             st.boot_id = self._boot_id
             st.config_rev = self._config_rev
             st.config_generation = self._config_gen
-            st.config_persisted = True
+            st.config_persisted = not self._external_physics
             st.ppr_calibrated = all(p >= 1.0 for p in self._ppr)
             st.motor_output_ready = self._ready()
             st.encoders_ready = st.motor_output_ready
             st.imu_ready = st.motor_output_ready
-            st.imu_identity = 0x70
-            st.imu_address = 0x68
+            st.imu_identity = 0 if self._external_physics else 0x70
+            st.imu_address = 0 if self._external_physics else 0x68
             st.state = self._state
             st.owner_id = self._owner
             st.session_id = self._session_id

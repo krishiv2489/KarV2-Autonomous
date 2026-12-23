@@ -42,7 +42,7 @@ def generate_launch_description():
              output="screen"),
         Node(package="ros_gz_bridge", executable="parameter_bridge", arguments=bridge,
              output="screen", on_exit=Shutdown()),
-        Node(package="karv2_gazebo", executable="gazebo_mcu", parameters=[common],
+        Node(package="karv2_gazebo", executable="gazebo_mcu", parameters=[dict(common, laser_frame_id=config["sensors"]["lidar"]["frame_id"])],
              output="screen", on_exit=Shutdown()),
         Node(package="karv2_base", executable="karv2_base_node",
              parameters=[dict(common, sim_mode=True, publish_odom_tf=True,

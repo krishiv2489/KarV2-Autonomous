@@ -60,6 +60,8 @@ def main():
     for name in (*topics, "/karv2/mcu/wheel_command"):
         assert node.count_publishers(name) == 1, name
     assert not status().armed and wheels().physical_inhibit == WheelState.INHIBIT_UNKNOWN
+    assert not seen["/karv2/mcu/status"].config_persisted
+    assert seen["/karv2/mcu/status"].imu_identity == 0
     assert seen["/karv2/mcu/status"].boot_id == wheels().boot_id == 0xB5000001
     assert tuple(seen["/joint_states"].name) == WHEEL_JOINT_NAMES
     assert seen["/imu/data_raw"].header.frame_id == "imu_link"
@@ -80,6 +82,8 @@ def main():
     start = seen["/wheel/odom"].pose.pose.position.x
     wait(lambda: all(x > y for x, y in zip(wheels().encoder_count, initial))
          and seen["/wheel/odom"].pose.pose.position.x > start + .002, 5, "four encoder deltas and forward odometry", forward)
+    wait(lambda: seen["/scan"].ranges[180] < scan.ranges[180] - .003
+         and math.isfinite(seen["/scan"].ranges[180]), 5, "wall distance decreases with chassis motion", forward)
     wait(lambda: not any(wheels().target_rpm) and not any(wheels().applied_duty_pct),
          2, "velocity stream dropout")
     future = stop.call_async(Trigger.Request())

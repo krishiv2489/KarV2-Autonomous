@@ -2,7 +2,6 @@
 import glob
 import os
 import shutil
-from ament_index_python.packages import PackageNotFoundError, get_package_prefix
 
 
 def check_isolation():
@@ -16,9 +15,11 @@ def check_isolation():
     for pattern in ("ttyUSB*", "ttyACM*", "ttyS*", "ttyAMA*", "serial*", "karv2*", "bus/usb"):
         if glob.glob("/dev/" + pattern):
             raise RuntimeError("Run in a container without serial or USB devices")
+    if shutil.which("MicroXRCEAgent"):
+        raise RuntimeError("Hardware agent detected")
+    from ament_index_python.packages import PackageNotFoundError, get_package_prefix
     try:
         get_package_prefix("micro_ros_agent")
     except PackageNotFoundError:
-        if not shutil.which("MicroXRCEAgent"):
-            return
+        return
     raise RuntimeError("Hardware agent detected")
