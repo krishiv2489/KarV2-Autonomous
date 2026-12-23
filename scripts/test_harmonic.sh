@@ -8,8 +8,12 @@ setsid env --default-signal=INT,QUIT ros2 launch karv2_gazebo harmonic.launch.py
 pid=$!
 cleanup() {
   result=$?
-  # Launch forwards this signal to each child. Do not signal them twice.
-  kill -INT "$pid" 2>/dev/null || true
+  # Stop the server via its native transport. Its exit tells launch to stop ROS.
+  if ! timeout 6 gz service -s /server_control --reqtype gz.msgs.ServerControl \
+      --reptype gz.msgs.Boolean --timeout 4000 --req 'stop: true'; then
+    kill -INT "$pid" 2>/dev/null || true
+    result=1
+  fi
   for attempt in {1..100}; do
     kill -0 "$pid" 2>/dev/null || break
     sleep .1
