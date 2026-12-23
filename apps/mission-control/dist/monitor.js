@@ -68,14 +68,54 @@ function showCamera(data){
  }
  c.putImageData(frame,0,0)
 }
+// Preserve states and ages only. Images, coordinates and scans stay out of history.
+const historyKeys=['scan','map','camera','wheels','supervisor',...Object.keys(labels)]
+const recentPolls=[]
+const lanes=new Map()
+for(const key of historyKeys){
+ const label=document.createElement('label')
+ const text=document.createElement('span')
+ text.textContent=labels[key]||key
+ const bar=document.createElement('div')
+ label.append(text,bar);el('lanes').append(label)
+ lanes.set(key,bar)
+}
+function updateHistory(rows){
+ const entry={time:new Date().toISOString(),streams:{}}
+ let fresh=0,missing=0
+ for(const key of historyKeys){
+  const row=rows?.[key]
+  const state=sample?row?'sample':'absent':row?.state||'offline'
+  entry.streams[key]={state,age_s:row?.age??null}
+  if(state==='recent')fresh++
+  if(['stale','invalid'].includes(state))missing++
+  const bar=lanes.get(key),cell=document.createElement('i')
+  cell.dataset.state=state
+  cell.title=entry.time+' · '+state+(row?.age!=null?' · '+fmt(row.age)+' s':'')
+  bar.append(cell)
+  if(bar.children.length>90)bar.firstChild.remove()
+ }
+ recentPolls.push(entry)
+ if(recentPolls.length>90)recentPolls.shift()
+ el('saveHealth').disabled=false
+ el('window').textContent=sample?'Static example':recentPolls.length+' / 90 polls'
+ el('healthSummary').textContent=sample?'Blue shows sample data. Camera imagery is absent.':fresh+' recent · '+missing+' stale or invalid · '+(historyKeys.length-fresh-missing)+' cached, waiting or offline'
+}
+el('saveHealth').onclick=()=>{
+ const payload={source:sample?'sample':'bridge polling',observations:recentPolls}
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}))
+ a.download='KarV2-stream-history.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
 let lastMap
 function render(rows,status){
  snapshot=rows
+ updateHistory(rows)
  el('save').disabled=!rows
  el('connection').textContent=status
  el('connection').dataset.state=sample?'sample':rows?'recent':'offline'
  for(const key of ['scan','map','camera','wheels','supervisor',...Object.keys(labels)]){
-  const row=rows?.[key],state=row?.state||'offline',data=row?.data
+  const row=rows?.[key],state=row?.state||(sample?'absent':'offline'),data=row?.data
   const tag=el(key+'State')
   tag.textContent=state+(row?.age!=null?' · '+row.age.toFixed(1)+' s':'')
   tag.dataset.state=state
@@ -140,6 +180,10 @@ async function poll(token){
 }
 function start(){
  generation++;cached=null
+ recentPolls.length=0
+ for(const bar of lanes.values())bar.replaceChildren()
+ previous={}
+ el('log').textContent=''
  el('demo').textContent=sample?'Exit sample':'Preview sample'
  if(sample)return render(fixture(),'Sample · offline')
  render(null,local?'Connecting…':'Local bridge required')

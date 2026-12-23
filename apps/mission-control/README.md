@@ -1,11 +1,11 @@
-# KarV2 Mission Control 0.6
+# KarV2 Mission Control 0.7
 
 Place this folder under apps/mission-control in the rover repo. From that directory run
 
     python3 package_kit.py
     python3 -m http.server 8080 --bind 127.0.0.1 --directory dist
 
-Open http://127.0.0.1:8080. Run the example in Missions, then choose Review in Replay. Select Inspection bay and switch to Telemetry or Digital twin. Review creates a timeline from the whole planned route, including future segments. Save missions locally or export JSON. Reload for the original sample replay.
+Open http://127.0.0.1:8080. The site opens in simulated Replay. Run the example in Missions, then choose Review in Replay. Select Inspection bay and switch to Telemetry or Digital twin. Review creates a timeline from the whole planned route, including future segments. Save missions locally or export JSON. Reload for the original sample replay.
 
 ## ROS 2 capture
 
@@ -50,3 +50,28 @@ Hosted pages provide offline samples and odometry file review. Use the local mon
 ### Camera
 
 Pass --camera to bridge/monitor.py only when you want local camera images. Requires sensor_msgs/Image on /camera/image_raw with rgb8, bgr8 or mono8 encoding. Output is sampled at up to 4 frames per second and reduced to a maximum side of 480 pixels before polling. Images disappear when stale. The snapshot omits camera pixels. Stop confirmation uses a separate Bool topic and is not timestamp-aligned with the image. The bridge does not connect directly to an ESP32-CAM URL or run inference.
+
+## Replay studio
+
+Select a timeline diamond to inspect an event. The map follow control tracks the rover.
+The map heading is counterclockwise from +X, with screen Y down. Equipment visibility
+does not remove simulated objects from the scan. Camera imagery is illustrative.
+
+- Ctrl or Command + K searches views, events and tools. B opens notes. Notes are local
+  to this browser and simulated route. A report export includes notes in the interval.
+- I sets start and O sets end at the current playhead. Clear the band with the X control.
+  Arrow keys step one second when focus is outside the slider and model.
+- Run analysis reports the full simulation or selected interval. It samples at up
+  to 10 Hz with at most 12,001 points. Very short runs include both endpoints.
+  The nearest distance is centre to model geometry, independent of heading.
+  It can miss a minimum between samples. Turns count as zero linear speed.
+  There is no swept footprint, safety guarantee or real-world calibration.
+- Missions → Compare replans from home using the existing grid for each variant.
+  Selecting an alternative resets simulated progress. Undo restores the draft settings.
+- ROS monitor keeps 90 browser observations of stream receipt states and ages in memory.
+  Export history excludes images and payloads. Switching sources clears the history.
+  Polls are not ROS messages. This cannot establish the publisher rate or physical health.
+
+Run bash tests/check.sh for offline checks. With Playwright and Chromium available,
+run node tests/studio.cjs for four browser viewports. Set CHROMIUM_PATH if using
+a separate Chromium executable. No ROS connection is needed.

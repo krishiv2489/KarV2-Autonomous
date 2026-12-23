@@ -3,13 +3,18 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>KarV2 · ROS monitor</title><link rel="stylesheet" href="monitor.css">
 </head><body>
-<header><b>KarV2 <span>/</span> ROS monitor</b><a href="index.html">Mission simulator ↗</a></header>
+<header><b>KarV2 <span>/</span> ROS monitor</b><a href="index.html">Mission simulator</a></header>
 <main>
 <div class="bar"><div><small>ROS 2 &nbsp; / &nbsp; READ ONLY</small><h1>Sensor console</h1></div>
-<div><strong id="connection">Waiting for bridge</strong> <button id="demo">Preview sample</button> <button id="save" disabled>Snapshot ↓</button></div></div>
+<div><strong id="connection">Waiting for bridge</strong> <button id="demo">Preview sample</button> <button id="save" disabled>Snapshot</button></div></div>
 <details id="setup"><summary>Connect a local ROS workspace</summary>
 <p>Download the <a href="KarV2-integration.zip">integration kit</a> or use the GitHub checkout. From apps/mission-control in a sourced KarV2 ROS 2 shell, run <code>python3 bridge/monitor.py</code> and open <code>http://127.0.0.1:8765</code> on that machine. Add <code>--camera</code> for the ROS raw image feed. For remote access use the SSH tunnel in the README.</p>
 <p>Times show local receipt age. The bridge can receive simulation or hardware topics. Verify the ROS domain and publisher before interpreting data.</p></details>
+<section id="health">
+<div class="bar"><h2>Stream history</h2><div><span id="window"></span> <button id="saveHealth" disabled>Export history</button></div></div>
+<p id="healthSummary">Waiting for a source</p>
+<div id="lanes"></div><footer>One column per browser poll, newest on the right. Blank intervals have no observation. Receipt state does not establish hardware readiness.</footer>
+</section>
 <div class="grid">
 <section class="plot"><div class="bar"><h2>Laser scan</h2><span id="scanState"></span></div><canvas id="scan" width="760" height="400"></canvas><footer id="scanNote"></footer></section>
 <section class="plot"><div class="bar"><h2>Occupancy grid</h2><span id="mapState"></span></div><canvas id="map" width="760" height="400"></canvas><footer id="mapNote"></footer></section>
