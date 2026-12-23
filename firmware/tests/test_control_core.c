@@ -1,3 +1,4 @@
+#include "karv2/ranging.h"
 #include "karv2/imu.h"
 #include <assert.h>
 #include <math.h>
@@ -1158,6 +1159,27 @@ static void test_imu_deadlines(void)
     assert(!kv2_due(10101, &next, 25, &missed));
 }
 
+static void test_optional_range_boundaries(void)
+{
+    Kv2Echo echo = {.fired = 100, .waiting = true};
+    uint16_t mm = 999;
+    kv2_echo_edge(&echo, 101, false);
+    assert(!kv2_echo_poll(&echo, 102, &mm));
+    kv2_echo_edge(&echo, 200, true);
+    kv2_echo_edge(&echo, 300, true);
+    kv2_echo_edge(&echo, 2200, false);
+    assert(kv2_echo_poll(&echo, 2400, &mm) && mm == 343);
+    assert(!kv2_echo_poll(&echo, 3000, &mm));
+    echo = (Kv2Echo){.fired = 100, .waiting = true};
+    kv2_echo_edge(&echo, 200, true);
+    assert(!kv2_echo_poll(&echo, 30099, &mm));
+    kv2_echo_edge(&echo, 30100, false);
+    assert(kv2_echo_poll(&echo, 30100, &mm) && !mm);
+    assert(KV2_SONAR_INTERVAL_US > KV2_ECHO_TIMEOUT_US);
+    assert(kv2_tof_mm(11 << 3, 350) == 350);
+    assert(!kv2_tof_mm(0, 350) && !kv2_tof_mm(11 << 3, 8190));
+}
+
 int main(void)
 {
     test_config_crc_and_bounds();
@@ -1165,6 +1187,7 @@ int main(void)
     test_wheel_polarity_once();
     test_imu_decode_and_identity();
     test_imu_deadlines();
+    test_optional_range_boundaries();
     test_arm_watchdog_reversal_and_stop();
     test_closed_loop_pid_and_stall_and_inhibit();
     test_low_speed_rpm_startup_and_sparse_regulation();

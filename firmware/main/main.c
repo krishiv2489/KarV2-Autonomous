@@ -39,6 +39,10 @@
 #include "motor_hw.h"
 #include "nvs_store.h"
 #include "sensors_hw.h"
+#include "ranges.h"
+#ifdef KV2_RANGES
+#include <karv2_interfaces/msg/range_sample.h>
+#endif
 
 #if !defined(RMW_UXRCE_TRANSPORT_CUSTOM)
 #error "micro-ROS must be configured with RMW_UXRCE_TRANSPORT=custom"
@@ -511,6 +515,9 @@ typedef struct {
     rcl_publisher_t pub_wheel_state;
     rcl_publisher_t pub_imu;
     rcl_publisher_t pub_status;
+#ifdef KV2_RANGES
+    rcl_publisher_t pub_range;
+#endif
     rcl_subscription_t sub_cmd;
     rcl_service_t srv_arm;
     rcl_service_t srv_stop;
@@ -532,6 +539,9 @@ static void destroy_uros_entities(UrosEntities *e)
     rc = rcl_service_fini(&e->srv_stop, &e->node);
     rc = rcl_service_fini(&e->srv_arm, &e->node);
     rc = rcl_subscription_fini(&e->sub_cmd, &e->node);
+#ifdef KV2_RANGES
+    rc = rcl_publisher_fini(&e->pub_range, &e->node);
+#endif
     rc = rcl_publisher_fini(&e->pub_status, &e->node);
     rc = rcl_publisher_fini(&e->pub_imu, &e->node);
     rc = rcl_publisher_fini(&e->pub_wheel_state, &e->node);
@@ -548,6 +558,9 @@ static bool create_uros_entities(UrosEntities *e)
     e->pub_wheel_state = rcl_get_zero_initialized_publisher();
     e->pub_imu = rcl_get_zero_initialized_publisher();
     e->pub_status = rcl_get_zero_initialized_publisher();
+#ifdef KV2_RANGES
+    e->pub_range = rcl_get_zero_initialized_publisher();
+#endif
     e->sub_cmd = rcl_get_zero_initialized_subscription();
     e->srv_arm = rcl_get_zero_initialized_service();
     e->srv_stop = rcl_get_zero_initialized_service();
@@ -577,6 +590,12 @@ static bool create_uros_entities(UrosEntities *e)
                     &e->pub_status, &e->node,
                     ROSIDL_GET_MSG_TYPE_SUPPORT(karv2_interfaces, msg, McuStatus),
                     "/karv2/mcu/status") == RCL_RET_OK);
+#ifdef KV2_RANGES
+    ok = ok && (rclc_publisher_init_best_effort(
+                    &e->pub_range, &e->node,
+                    ROSIDL_GET_MSG_TYPE_SUPPORT(karv2_interfaces, msg, RangeSample),
+                    "/karv2/mcu/range") == RCL_RET_OK);
+#endif
     ok = ok && (rclc_subscription_init_default(
                     &e->sub_cmd, &e->node,
                     ROSIDL_GET_MSG_TYPE_SUPPORT(karv2_interfaces, msg, WheelCommand),
@@ -704,6 +723,14 @@ static void uros_task(void *arg)
                 }
             }
 
+#ifdef KV2_RANGES
+            karv2_interfaces__msg__RangeSample sample = {.boot_id = g_boot_id};
+            if (kv2_range_take(&sample.sensor, &sample.mcu_stamp_us, &sample.distance_mm) &&
+                now_us() - sample.mcu_stamp_us < 200000 &&
+                rcl_publish(&entities.pub_range, &sample, NULL) != RCL_RET_OK) {
+                pub_fail_streak++;
+            }
+#endif
             if (pub_fail_streak >= 8u || (t_ms - last_ping_ms >= 1000u)) {
                 last_ping_ms = t_ms;
                 if (rmw_uros_ping_agent(40, 1) != RMW_RET_OK) {
@@ -779,6 +806,9 @@ void app_main(void)
         (void)kv2_motor_hw_force_zero();
     }
 
+#ifdef KV2_RANGES
+    kv2_ranges_start(g_sensors.i2c_bus);
+#endif
     const rmw_ret_t transport_rc = rmw_uros_set_custom_transport(
         true,
         (void *)&g_uart_port,

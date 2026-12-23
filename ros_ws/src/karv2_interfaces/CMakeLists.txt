@@ -9,6 +9,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/WheelState.msg"
   "msg/McuStatus.msg"
   "msg/ImuRaw.msg"
+  "msg/RangeSample.msg"
   "msg/SupervisorStatus.msg"
   "msg/MissionStatus.msg"
   "srv/McuArm.srv"

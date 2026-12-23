@@ -3,6 +3,7 @@ idf_component_register(
         "main.c"
         "motor_hw.c"
         "sensors_hw.c"
+        "ranges.c"
         "nvs_store.c"
         "esp32_serial_transport.c"
         "../core/src/config_store.c"

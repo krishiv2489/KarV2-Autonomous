@@ -56,4 +56,19 @@ config MICRO_ROS_APP_TASK_PRIO
     help
         FreeRTOS task priority for the micro-ROS executor task (must be below motor_task=8).
 
+config KARV2_SONAR
+    bool "Dual HC-SR04 (requires carrier and strap review)"
+    default n
+
+config KARV2_SONAR_PINS_REVIEWED
+    bool "Release 13/32/33 reservations and approve GPIO15 trigger after electrical checks"
+    depends on KARV2_SONAR
+    default n
+    help
+        Requires verified trigger inputs, echo dividers, reset state and no servo or ADC conflict.
+
+config KARV2_TOF
+    bool "VL53L0X continuous ranging on existing I2C bus (requires reviewed hardware)"
+    default n
+
 endmenu
