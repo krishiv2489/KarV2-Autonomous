@@ -937,6 +937,76 @@ static void test_all_output_paths(void)
     }
 }
 
+/* Exercise the exact manual owner/mode and finite all-wheel duty service.
+ * Other wheels keep counting, the host keeps renewing and one wheel freezes. */
+static void test_noncounting_encoder_in_manual_and_finite_duty(void)
+{
+    Kv2Config cfg;
+    make_low_speed_cfg(&cfg);
+    const int16_t duty[4] = {1, -1, 1, -1};
+    const float rpm[4] = {0};
+    for (int finite = 0; finite <= 1; ++finite) {
+        for (int frozen = 0; frozen < KV2_WHEEL_COUNT; ++frozen) {
+            for (int initial_pulse = 0; initial_pulse <= 1; ++initial_pulse) {
+                Kv2ControlCore core;
+                kv2_control_init(&core, &cfg, true);
+                Kv2ControlSensorInput in = released_input();
+                if (finite) {
+                    assert(kv2_control_wheel_test(&core, 15, KV2_TEST_MODE_DUTY,
+                           -1, 0, 2000, 42, false, 0) == KV2_TEST_REJECT_NONE);
+                } else {
+                    assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH,
+                           42, cfg.revision, 35, 75, 0) == KV2_ARM_REJECT_NONE);
+                }
+                const int anchor = initial_pulse ? 100 : 10;
+                for (int t = 10; t <= anchor + 600; ++t) {
+                    if (!finite && (t == 10 || t % 100 == 0)) {
+                        assert(kv2_control_accept_command(&core, 42, t, 300, KV2_CMD_BENCH_DUTY,
+                               KV2_OWNER_MANUAL_BENCH, duty, rpm, t));
+                    }
+                    if (t % 100 == 0) {
+                        for (int w = 0; w < KV2_WHEEL_COUNT; ++w) {
+                            if (w != frozen || (initial_pulse && t == 100)) in.encoder_count[w]++;
+                        }
+                    }
+                    in.stamp_us = t * 1000ULL;
+                    tick_with_client(&core, &in, t);
+                    if (t < anchor + 600) {
+                        assert(core.state == (finite ? KV2_STATE_WHEEL_TEST : KV2_STATE_ACTIVE_DUTY));
+                        assert(core.applied_duty_pct[frozen] != 0);
+                        assert(core.startup_window_ms[frozen] == cfg.stall_timeout_ms);
+                        assert(core.stall_startup[frozen] == (!initial_pulse || t < 100));
+                    }
+                }
+                assert(core.state == KV2_STATE_FAULT);
+                assert(core.fault_flags == ((uint32_t)KV2_FAULT_STALL_FL << frozen));
+                assert(core.stall_no_progress_ms[frozen] == 600);
+                assert(kv2_control_all_zero_applied(&core));
+                if (finite) assert(core.wheel_test.last_result == KV2_TEST_RESULT_FAULTED);
+            }
+        }
+    }
+}
+
+static void test_arm_limits_do_not_fall_back_on_invalid_input(void)
+{
+    Kv2Config cfg;
+    make_low_speed_cfg(&cfg);
+    Kv2ControlCore core;
+    kv2_control_init(&core, &cfg, true);
+    const float invalid[] = {-1, 0.5f, 76, NAN, INFINITY};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH,
+               42, cfg.revision, 35, invalid[i], 0) == KV2_ARM_REJECT_INVALID_LIMITS);
+        assert(core.state == KV2_STATE_DISARMED && core.session_id == 0);
+    }
+    assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH,
+           42, cfg.revision, 36, 75, 0) == KV2_ARM_REJECT_INVALID_LIMITS);
+    assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH,
+           42, cfg.revision, 0, 0, 0) == KV2_ARM_REJECT_NONE);
+    assert(core.session_max_duty_pct == 35 && core.session_max_rpm == 75);
+}
+
 int main(void)
 {
     test_config_crc_and_bounds();
@@ -955,6 +1025,8 @@ int main(void)
     test_first_pulse_only();
     test_finite_boundaries();
     test_all_output_paths();
+    test_noncounting_encoder_in_manual_and_finite_duty();
+    test_arm_limits_do_not_fall_back_on_invalid_input();
     puts("PASS: all firmware core C control/estimator/PID/NVS-codec/safety tests");
     return 0;
 }
