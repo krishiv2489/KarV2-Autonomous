@@ -29,7 +29,7 @@ from karv2_interfaces.srv import McuConfig, McuWheelTest, MissionCommand, Superv
 from .calibration_math import (
     analyze_step_response,
     compute_effective_track_from_rotation,
-    compute_imu_calibration,
+    stationary_capture,
     compute_ppr_from_samples,
     compute_wheel_diameter_from_roll,
 )
@@ -811,18 +811,20 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
             updated["wheels"]["motor_invert"]["origin"] = "measured"
 
         elif args.cal_cmd == "imu":
-            if not math.isfinite(args.duration_s) or args.duration_s < 1.0:
-                print("ERROR: --duration-s must be at least 1 second.", file=sys.stderr)
+            if not 1 <= args.duration_s <= 10:
+                print("ERROR: use a 1–10 second capture", file=sys.stderr)
                 return 2
-            print(f"Collecting stationary IMU samples for {args.duration_s:.1f}s (keep rover completely still)...")
+            if _fresh_disarmed_wheel_state(cli, label="IMU calibration") is None:
+                return 2
             with cli._lock:
                 cli.imu_samples.clear()
+                cli.wheel_samples.clear()
             time.sleep(args.duration_s)
-            with cli._lock:
-                gyros = [tuple(float(x) for x in m.gyro_rad_s) for m in cli.imu_samples if m.valid]
-                accels = [tuple(float(x) for x in m.accel_m_s2) for m in cli.imu_samples if m.valid]
+            if _fresh_disarmed_wheel_state(cli, label="IMU calibration") is None:
+                return 2
             try:
-                res = compute_imu_calibration(gyros, accels)
+                with cli._lock:
+                    res = stationary_capture(cli.imu_samples, cli.wheel_samples, args.duration_s)
             except ValueError as exc:
                 print(f"ERROR: {exc}", file=sys.stderr)
                 return 1
@@ -839,7 +841,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
                 return 2
             updated["sensors"]["imu"]["gyro_bias_rad_s"]["value"] = [round(x, 6) for x in res.gyro_bias_rad_s]
             updated["sensors"]["imu"]["gyro_bias_rad_s"]["origin"] = "measured"
-            updated["sensors"]["imu"]["gyro_variance_rad2_s2"]["value"] = round(max(res.gyro_variance_rad2_s2), 6)
+            updated["sensors"]["imu"]["gyro_variance_rad2_s2"]["value"] = max(res.gyro_variance_rad2_s2)
             updated["sensors"]["imu"]["gyro_variance_rad2_s2"]["origin"] = "measured"
 
         elif args.cal_cmd == "geometry":
@@ -965,7 +967,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
             print(f"MCU NVS commit: {'OK' if synced else 'FAILED/OFFLINE (run karv2 config sync-mcu later)'}")
         return 0
     finally:
-        cli.close(release_manual_motion=True)
+        cli.close(release_manual_motion=args.cal_cmd != "imu")
 
 
 def _cmd_config(args: argparse.Namespace) -> int:
