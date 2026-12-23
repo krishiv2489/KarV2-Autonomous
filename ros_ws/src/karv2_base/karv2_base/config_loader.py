@@ -12,6 +12,7 @@ from typing import Any
 
 import yaml
 
+from .wheels import WHEEL_ORDER
 from .motion_limits import Envelope, envelope, positive
 
 
@@ -146,12 +147,14 @@ def load_and_validate_robot_profile(path: Path, *, simulated: bool = False) -> t
         raise ProfileValidationError("mcu.max_rpm must be 5–150 RPM")
 
     wheels = raw["wheels"]
-    if wheels.get("order") != ["FL", "FR", "RL", "RR"]:
+    if wheels.get("order") != list(WHEEL_ORDER):
         raise ProfileValidationError("wheels.order must be ['FL', 'FR', 'RL', 'RR']")
     ppr = tuple(_validate_bounded_list(wheels.get("encoder_ppr"), "wheels.encoder_ppr", length=4))
     if any(x != 0 and not 1 <= x <= 100000 for x in ppr):
         raise ProfileValidationError("PPR must be zero or within firmware bounds")
     invert = tuple(int(v) for v in _validate_bounded_list(wheels.get("motor_invert"), "wheels.motor_invert", length=4, allow_int=True))
+    if any(bit not in (0, 1) for bit in invert):
+        raise ProfileValidationError("motor_invert requires one binary flag per wheel")
     kp = tuple(_validate_bounded_list(wheels.get("pid_kp"), "wheels.pid_kp", length=4))
     ki = tuple(_validate_bounded_list(wheels.get("pid_ki"), "wheels.pid_ki", length=4))
     kd = tuple(_validate_bounded_list(wheels.get("pid_kd"), "wheels.pid_kd", length=4))

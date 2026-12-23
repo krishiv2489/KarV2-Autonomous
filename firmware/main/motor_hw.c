@@ -1,4 +1,5 @@
 #include "motor_hw.h"
+#include "karv2/wheel_output.h"
 
 #include <stdlib.h>
 
@@ -9,17 +10,17 @@
 #define KV2_LEDC_MODE LEDC_LOW_SPEED_MODE
 
 static const gpio_num_t k_rpwm_pins[KV2_WHEEL_COUNT] = {
-    (gpio_num_t)KV2_RPWM_FL_GPIO,
-    (gpio_num_t)KV2_RPWM_FR_GPIO,
-    (gpio_num_t)KV2_RPWM_RL_GPIO,
-    (gpio_num_t)KV2_RPWM_RR_GPIO,
+    [KV2_WHEEL_FL] = (gpio_num_t)KV2_RPWM_FL_GPIO,
+    [KV2_WHEEL_FR] = (gpio_num_t)KV2_RPWM_FR_GPIO,
+    [KV2_WHEEL_RL] = (gpio_num_t)KV2_RPWM_RL_GPIO,
+    [KV2_WHEEL_RR] = (gpio_num_t)KV2_RPWM_RR_GPIO,
 };
 
 static const gpio_num_t k_lpwm_pins[KV2_WHEEL_COUNT] = {
-    (gpio_num_t)KV2_LPWM_FL_GPIO,
-    (gpio_num_t)KV2_LPWM_FR_GPIO,
-    (gpio_num_t)KV2_LPWM_RL_GPIO,
-    (gpio_num_t)KV2_LPWM_RR_GPIO,
+    [KV2_WHEEL_FL] = (gpio_num_t)KV2_LPWM_FL_GPIO,
+    [KV2_WHEEL_FR] = (gpio_num_t)KV2_LPWM_FR_GPIO,
+    [KV2_WHEEL_RL] = (gpio_num_t)KV2_LPWM_RL_GPIO,
+    [KV2_WHEEL_RR] = (gpio_num_t)KV2_LPWM_RR_GPIO,
 };
 
 #ifdef CONFIG_KARV2_INHIBIT_GPIO_ENABLED
@@ -142,12 +143,11 @@ bool kv2_motor_hw_apply(const int16_t applied_duty_pct[KV2_WHEEL_COUNT],
 
     for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
         int req = (int)applied_duty_pct[i];
-        if (abs(req) > KV2_HARD_MAX_DUTY_PCT) {
+        if (!kv2_bridge_duty(req, motor_invert[i], &directed_vals[i])) {
             (void)kv2_motor_hw_force_zero();
             return false;
         }
-        const int directed = (motor_invert[i] != 0u) ? -req : req;
-        directed_vals[i] = directed;
+        const int directed = directed_vals[i];
         next_dir[i] = (directed > 0) ? 1 : ((directed < 0) ? -1 : 0);
         if (directed != 0) {
             any_nonzero = true;
