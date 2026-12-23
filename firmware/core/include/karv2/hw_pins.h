@@ -62,16 +62,7 @@
 #define KV2_HARD_DUTY_SLEW_PCT_PER_TICK 4
 #define KV2_HARD_RPM_SLEW_PER_TICK 5.0f
 
-/* Measured lifted-wheel breakaway characterization used only by the closed-
- * loop RPM path.  These floors are deliberately below the normal 35% duty
- * profile cap and never raise a requested/session cap.  The three wheels that
- * start at approximately 20% receive a small margin; RR starts at
- * approximately 25% and receives the corresponding margin.  Direct finite
- * bench-duty tests do not use these values. */
-#define KV2_RPM_STARTUP_DUTY_FL_PCT 22
-#define KV2_RPM_STARTUP_DUTY_FR_PCT 22
-#define KV2_RPM_STARTUP_DUTY_RL_PCT 22
-#define KV2_RPM_STARTUP_DUTY_RR_PCT 27
+#include "karv2/motion_profile.h"
 
 /* At 10 RPM and approximately 20 PPR, one encoder pulse takes about 302 ms.
  * Add a bounded startup/phase margin from the first nonzero duty, while

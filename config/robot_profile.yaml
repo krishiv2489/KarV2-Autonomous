@@ -327,7 +327,7 @@ safety:
   max_side_disagreement_mps:
     value: 0.15
     units: "m/s"
-    min: 0.001
+    min: 0.03
     max: 0.50
     origin: "provisional"
     apply_condition: "restart_base"

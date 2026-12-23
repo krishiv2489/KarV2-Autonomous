@@ -27,20 +27,23 @@ void kv2_config_defaults(Kv2Config *cfg)
     cfg->generation = 0u;
     cfg->persisted = false;
 
+    static const float ppr[] = KV2_PROFILE_PPR;
+    static const float kp[] = KV2_PROFILE_KP, ki[] = KV2_PROFILE_KI;
+    static const float kd[] = KV2_PROFILE_KD, ff[] = KV2_PROFILE_FF;
     const uint8_t default_invert[KV2_WHEEL_COUNT] = {0u, 1u, 0u, 1u};
     for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
-        cfg->encoder_ppr[i] = 0.0f; /* Uncalibrated until physically measured */
+        cfg->encoder_ppr[i] = ppr[i];
         cfg->motor_invert[i] = default_invert[i];
-        cfg->pid_kp[i] = 0.35f;
-        cfg->pid_ki[i] = 0.80f;
-        cfg->pid_kd[i] = 0.00f;
-        cfg->pid_ff[i] = 0.45f;
+        cfg->pid_kp[i] = kp[i];
+        cfg->pid_ki[i] = ki[i];
+        cfg->pid_kd[i] = kd[i];
+        cfg->pid_ff[i] = ff[i];
     }
-    cfg->max_duty_pct = KV2_HARD_MAX_DUTY_PCT;
-    cfg->max_rpm = 75.0f;
-    cfg->watchdog_ms = 300u;
-    cfg->reversal_deadtime_ms = 80u;
-    cfg->stall_timeout_ms = 600u;
+    cfg->max_duty_pct = KV2_PROFILE_DUTY_PCT;
+    cfg->max_rpm = KV2_PROFILE_MAX_RPM;
+    cfg->watchdog_ms = KV2_PROFILE_WATCHDOG_MS;
+    cfg->reversal_deadtime_ms = KV2_PROFILE_REVERSAL_MS;
+    cfg->stall_timeout_ms = KV2_PROFILE_STALL_MS;
 }
 
 bool kv2_config_validate(const Kv2Config *cfg)
@@ -71,6 +74,14 @@ bool kv2_config_validate(const Kv2Config *cfg)
         if (!isfinite(cfg->pid_ff[i]) || cfg->pid_ff[i] < 0.0f || cfg->pid_ff[i] > 5.0f) {
             return false;
         }
+    }
+    /* Legacy NVS and runtime settings cannot relax the reviewed profile. */
+    if (cfg->max_duty_pct > KV2_PROFILE_DUTY_PCT || cfg->max_rpm > KV2_PROFILE_MAX_RPM ||
+        cfg->watchdog_ms > KV2_PROFILE_WATCHDOG_MS ||
+        cfg->reversal_deadtime_ms < KV2_PROFILE_REVERSAL_MS ||
+        cfg->stall_timeout_ms > KV2_PROFILE_STALL_MS ||
+        cfg->stall_timeout_ms <= KV2_PROFILE_MARGIN_MS) {
+        return false;
     }
     if (cfg->max_duty_pct < 1 || cfg->max_duty_pct > KV2_HARD_MAX_DUTY_PCT) {
         return false;

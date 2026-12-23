@@ -42,6 +42,21 @@ static int16_t rpm_startup_duty_pct(int wheel)
     }
 }
 
+static bool feasible_rpm(const Kv2Config *cfg, int i, float rpm, int16_t duty, float cap)
+{
+    if (rpm == 0.0f) {
+        return true;
+    }
+    static const float forward[] = KV2_PROFILE_MIN_FORWARD;
+    static const float reverse[] = KV2_PROFILE_MIN_REVERSE;
+    const float magnitude = fabsf(rpm);
+    const float minimum = rpm > 0 ? forward[i] : reverse[i];
+    const float pulse_budget = cfg->stall_timeout_ms - KV2_PROFILE_MARGIN_MS;
+    return isfinite(rpm) && magnitude >= minimum && magnitude <= cap &&
+           duty == KV2_PROFILE_DUTY_PCT && duty >= rpm_startup_duty_pct(i) &&
+           magnitude * cfg->encoder_ppr[i] * pulse_budget >= 60000.0f;
+}
+
 static float rpm_effective_ff(const Kv2ControlCore *core, int wheel, float target_rpm, int16_t duty_cap)
 {
     const float configured_ff = core->config.pid_ff[wheel];
@@ -389,6 +404,14 @@ Kv2ArmReject kv2_control_arm(
         !isfinite(eff_rpm) || eff_rpm < 1.0f || eff_rpm > core->config.max_rpm) {
         return KV2_ARM_REJECT_INVALID_LIMITS;
     }
+    if (arm_mode == KV2_ARM_AUTONOMY_RPM) {
+        for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
+            if (!feasible_rpm(&core->config, i, eff_rpm, eff_duty, eff_rpm) ||
+                !feasible_rpm(&core->config, i, -eff_rpm, eff_duty, eff_rpm)) {
+                return KV2_ARM_REJECT_INVALID_LIMITS;
+            }
+        }
+    }
 
     zero_targets_and_pids(core);
     core->armed_mode = (Kv2ArmMode)arm_mode;
@@ -477,7 +500,8 @@ bool kv2_control_accept_command(
             return false;
         }
         for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
-            if (!isfinite(target_rpm[i]) || fabsf(target_rpm[i]) > core->session_max_rpm) {
+            if (!feasible_rpm(&core->config, i, target_rpm[i], core->session_max_duty_pct,
+                              core->session_max_rpm)) {
                 return false;
             }
         }
@@ -576,6 +600,11 @@ Kv2WheelTestReject kv2_control_wheel_test(
         for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
             if ((wheel_mask & (1u << i)) != 0u && core->config.encoder_ppr[i] < 1.0f) {
                 return KV2_TEST_REJECT_PPR_UNCALIBRATED;
+            }
+            if ((wheel_mask & (1u << i)) &&
+                !feasible_rpm(&core->config, i, target_rpm, core->config.max_duty_pct,
+                              core->config.max_rpm)) {
+                return KV2_TEST_REJECT_INVALID_ARGS;
             }
         }
         if (!isfinite(target_rpm) || fabsf(target_rpm) < 1.0f ||
