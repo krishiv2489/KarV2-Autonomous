@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import math
+import os
+import subprocess
+import sys
 import threading
 import time
 
+import pytest
 import rclpy
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
@@ -16,14 +20,14 @@ from sensor_msgs.msg import Imu, JointState, LaserScan
 from std_srvs.srv import Trigger
 
 from karv2_base.base_supervisor_node import KarV2BaseSupervisorNode
-from karv2_base.sim_mcu_node import KarV2SimMcuNode
 from karv2_interfaces.msg import SupervisorStatus, WheelCommand, WheelState
 from karv2_interfaces.srv import SupervisorArm
 
 
 def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
+    if os.environ.get("ROS_DOMAIN_ID") != "94" or os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") != "LOCALHOST":
+        pytest.skip("Requires the isolated localhost simulation domain")
     rclpy.init()
-    sim = KarV2SimMcuNode()
     base = KarV2BaseSupervisorNode(
         parameter_overrides=[
             rclpy.parameter.Parameter("sim_mode", rclpy.Parameter.Type.BOOL, True),
@@ -51,15 +55,19 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
     stop_cli = observer.create_client(Trigger, "/karv2/supervisor/stop")
 
     executor = MultiThreadedExecutor(num_threads=4)
-    for n in (sim, base, observer):
+    for n in (base, observer):
         executor.add_node(n)
 
     spin_thread = threading.Thread(target=executor.spin, daemon=True)
+    # Keep the scan and encoder timers independent of supervisor service
+    # callbacks. The child inherits this test's localhost-only domain.
+    sim = subprocess.Popen([sys.executable, "-c", "from karv2_base.sim_mcu_node import main; main()"])
     spin_thread.start()
 
     try:
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
+            assert sim.poll() is None, "SimMCU exited during discovery"
             if len(imus) >= 3 and len(odoms) >= 3 and len(joints) >= 3 and len(scans) >= 2 and len(sup_msgs) >= 2:
                 if base._synced_config_rev is not None:
                     break
@@ -112,6 +120,9 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         # Stream forward cmd_vel_safe for 0.8s and verify forward motion
         twist = Twist()
         twist.linear.x = 0.20
+        # Exclude the baseline, but retain samples taken during the drive.
+        # Waiting exclusively for a callback after the stream races the executor.
+        sample_index = len(odoms)
         for _ in range(16):
             cmd_pub.publish(twist)
             time.sleep(0.05)
@@ -119,7 +130,6 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         # Count differences can be zero on an individual short timer tick.
         # Require both thresholds on one fresh sample while the command is
         # still current. Do not send additional commands or renew the lease.
-        sample_index = len(odoms)
         deadline = time.monotonic() + 0.10
         while time.monotonic() < deadline:
             samples = odoms[sample_index:]
@@ -135,19 +145,35 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
 
         # Stop service must disarm and latch STOP
         assert stop_cli.wait_for_service(timeout_sec=2.0)
+        before_stop = len(sup_msgs)
         sfut = stop_cli.call_async(Trigger.Request())
         t0 = time.monotonic()
         while not sfut.done() and time.monotonic() - t0 < 2.0:
             time.sleep(0.02)
         assert sfut.done() and sfut.result().success is True
-        time.sleep(0.25)
+        # Wait for a new status carrying the STOP result, not a fixed sleep.
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            if len(sup_msgs) > before_stop:
+                status = sup_msgs[-1]
+                if (not status.armed and status.mcu_state == WheelState.STATE_STOP_LATCHED
+                        and abs(status.actual_vx_mps) <= 0.03):
+                    break
+            time.sleep(0.01)
+        assert len(sup_msgs) > before_stop
         assert sup_msgs[-1].armed is False
         assert sup_msgs[-1].mcu_state == WheelState.STATE_STOP_LATCHED
         assert math.isclose(sup_msgs[-1].actual_vx_mps, 0.0, abs_tol=0.03)
     finally:
+        sim.terminate()
+        try:
+            sim.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            sim.kill()
+            sim.wait()
         executor.shutdown()
         spin_thread.join(timeout=2.0)
-        for n in (observer, base, sim):
+        for n in (observer, base):
             n.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
