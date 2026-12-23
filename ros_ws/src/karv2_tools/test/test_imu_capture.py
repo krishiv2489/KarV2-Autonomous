@@ -37,3 +37,20 @@ def test_constant_rotation_is_not_bias():
         m.gyro_rad_s = (0, 0, .1)
     with pytest.raises(ValueError):
         stationary_capture(imu, wheel, 1)
+
+
+def test_ros_fixed_arrays_are_safe_for_comparison_and_json():
+    import json
+    import numpy as np
+
+    imu, wheel = capture()
+    for w in wheel:
+        w.encoder_count = np.array(w.encoder_count, dtype=np.int64)
+    for m in imu:
+        m.gyro_rad_s = np.array(m.gyro_rad_s, dtype=np.float32)
+        m.accel_m_s2 = np.array(m.accel_m_s2, dtype=np.float32)
+    result = stationary_capture(imu, wheel, 1)
+    json.dumps([result.gyro_bias_rad_s, result.accel_mean_m_s2, result.z_up_aligned])
+    wheel[-1].encoder_count[2] += 1
+    with pytest.raises(ValueError, match="Wheel motion"):
+        stationary_capture(imu, wheel, 1)
