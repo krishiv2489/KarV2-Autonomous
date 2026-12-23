@@ -63,6 +63,7 @@ jobs:
           PYTHON
           docker run --rm --network none "$KARV2_IDF_IMAGE" idf.py --version | grep -Fx 'ESP-IDF v5.5.7'
           test -s firmware/build/karv2_autonomous_mcu.bin
+          if grep -Eq "^CONFIG_KARV2_(TOF|SONAR)=y" firmware/sdkconfig; then exit 1; fi
           test -s firmware/components/micro_ros_espidf_component/libmicroros.a
           grep -Fm1 karv2_interfaces firmware/build/karv2_autonomous_mcu.map
 
@@ -192,3 +193,22 @@ jobs:
           source /opt/ros/jazzy/setup.bash
           source install/setup.bash
           bash ../scripts/test_harmonic.sh
+
+  range-build:
+    name: ESP32 optional range drivers (compile only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      KARV2_IDF_IMAGE: espressif/idf:v5.5.7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile gated code in disposable checkout without hardware
+        run: |
+          printf '\nCONFIG_KARV2_SONAR=y\nCONFIG_KARV2_SONAR_PINS_REVIEWED=y\nCONFIG_KARV2_TOF=y\n' >> firmware/sdkconfig.defaults
+          bash scripts/build_all.sh --mode firmware
+          grep -Fx 'CONFIG_KARV2_TOF=y' firmware/sdkconfig
+          grep -Fx 'CONFIG_KARV2_SONAR=y' firmware/sdkconfig
+          grep -Fm1 kv2_tof_start firmware/build/karv2_autonomous_mcu.map
+          grep -Fm1 sonar_task firmware/build/karv2_autonomous_mcu.map
