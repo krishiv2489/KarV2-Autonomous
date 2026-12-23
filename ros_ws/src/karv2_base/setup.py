@@ -21,6 +21,7 @@ setup(
         "console_scripts": [
             "karv2_base_node = karv2_base.base_supervisor_node:main",
             "karv2_sim_mcu_node = karv2_base.sim_mcu_node:main",
+            "karv2_ranges = karv2_base.range_node:main",
         ],
     },
 )
