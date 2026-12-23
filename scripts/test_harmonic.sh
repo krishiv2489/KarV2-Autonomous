@@ -8,7 +8,8 @@ setsid env --default-signal=INT,QUIT ros2 launch karv2_gazebo harmonic.launch.py
 pid=$!
 cleanup() {
   result=$?
-  kill -INT -- "-$pid" 2>/dev/null || true
+  # Launch forwards this signal to each child. Do not signal them twice.
+  kill -INT "$pid" 2>/dev/null || true
   for attempt in {1..100}; do
     kill -0 "$pid" 2>/dev/null || break
     sleep .1
