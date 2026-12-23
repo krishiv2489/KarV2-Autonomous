@@ -16,7 +16,7 @@ Root namespace shown. Types use package/msg/Name. R means reliable, BE means bes
 |---|---|---|---|
 | `/karv2/mcu/wheel_command` | karv2_interfaces/msg/WheelCommand | karv2_base → karv2_mcu | R, active session on 20 Hz tick plus transition messages |
 | `/karv2/mcu/wheel_state` | karv2_interfaces/msg/WheelState | MCU → base, tools | BE, 25 (40 ms) |
-| `/karv2/mcu/imu` | karv2_interfaces/msg/ImuRaw | MCU → base, tools | BE, 40 target, ≥25 ms between scheduled sends and new sequence required |
+| `/karv2/mcu/imu` | karv2_interfaces/msg/ImuRaw | MCU → base, tools | BE, 40 target, phase-aligned 25 ms deadlines and fresh sequence required, see [timing](IMU.md) |
 | `/karv2/mcu/status` | karv2_interfaces/msg/McuStatus | MCU → base, tools | R, 4 (250 ms) |
 | `/karv2/supervisor/status` | karv2_interfaces/msg/SupervisorStatus | base → tools, mission | R, 20 default control tick |
 | `/diagnostics` | diagnostic_msgs/msg/DiagnosticArray | base → diagnostics consumers | R, 1 |
@@ -37,6 +37,23 @@ Root namespace shown. Types use package/msg/Name. R means reliable, BE means bes
 | `/tf`, `/tf_static` | tf2_msgs/msg/TFMessage | transform owners → TF listeners | Dynamic updates and transient-local fixed transforms respectively |
 
 Hardware scheduling is in [sdkconfig.defaults](../firmware/sdkconfig.defaults) and [main.c](../firmware/main/main.c). The sensor and control tasks each target 10 ms. The executor, UART traffic and sequence checks affect observed publication intervals. Host diagnostic targets in [robot_profile.yaml](../config/robot_profile.yaml) do not reprogram the firmware. [Base callbacks](../ros_ws/src/karv2_base/karv2_base/base_supervisor_node.py) can reject samples. Measure before and after filtering separately.
+
+### Optional ranges
+
+[Range contract and electrical review](RANGES.md). Disabled by default.
+All four topics use best-effort delivery. Rate targets assume healthy devices.
+RangeSample carries boot_id, mcu_stamp_us, sensor and distance_mm. Zero mm
+means invalid. ROS Range uses metres, radians and NaN for invalid results.
+
+| Topic | Type | ID and frame | Target |
+| --- | --- | --- | --- |
+| /karv2/mcu/range | karv2_interfaces/msg/RangeSample | multiplexed MCU → karv2_ranges | up to ~25.4 Hz nominal combined |
+| /karv2/range/sonar_a | sensor_msgs/msg/Range | 0, sonar_a_link | ~7.7 Hz, 0.02–4 m |
+| /karv2/range/sonar_b | sensor_msgs/msg/Range | 1, sonar_b_link | ~7.7 Hz, 0.02–4 m |
+| /karv2/range/tof | sensor_msgs/msg/Range | 2, tof_link | 10 Hz, 0.03–2 m |
+
+Nominal beam widths are 15° for ultrasound and 25° for infrared.
+Include the optional raw stream in any enabled serial budget.
 
 ### Serial budget
 
