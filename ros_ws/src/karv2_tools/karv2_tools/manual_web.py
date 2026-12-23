@@ -60,7 +60,6 @@ GATE_REASON_NAMES = {
 }
 BENCH_WHEELS = {"FL": 1, "FR": 2, "RL": 4, "RR": 8, "ALL": 15}
 BENCH_DURATIONS_MS = (250, 500, 1000, 2000, 5000)
-BENCH_DEFAULT_MAX_RPM = 75.0
 BENCH_COMPLETION_MARGIN_S = 2.0
 BENCH_RESULT_RUNNING = 1
 BENCH_RESULT_COMPLETED = 2
@@ -504,9 +503,9 @@ class ManualDriveAuthority:
                     raise ManualWebError("invalid_duty", f"duty must be an integer within ±{cap}%", HTTPStatus.BAD_REQUEST)
                 duty_pct = int(requested_value)
             else:
-                max_rpm = float(getattr(status, "max_rpm", BENCH_DEFAULT_MAX_RPM))
+                max_rpm = float(getattr(status, "max_rpm", 0.0))
                 if not math.isfinite(max_rpm) or max_rpm <= 0.0:
-                    max_rpm = BENCH_DEFAULT_MAX_RPM
+                    raise ManualWebError("invalid_rpm", "MCU RPM limit unavailable", HTTPStatus.BAD_REQUEST)
                 if abs(requested_value) < 1.0 or abs(requested_value) > max_rpm:
                     raise ManualWebError(
                         "invalid_rpm",

@@ -197,6 +197,9 @@ static void on_arm_service(const void *req_ptr, void *res_ptr)
     Kv2ArmReject rej;
     if (g_config_busy || kv2_motor_hw_read_inhibit() != KV2_INHIBIT_RELEASED_RUN) {
         rej = KV2_ARM_REJECT_MOTOR_HW_NOT_READY;
+    } else if (req->mode == KV2_ARM_AUTONOMY_RPM && !kv2_ground_profile_matches(&g_control.config)) {
+        /* No autonomous RPM authority without loaded evidence. Finite commissioning uses its own service. */
+        rej = KV2_ARM_REJECT_INVALID_LIMITS;
     } else {
         rej = kv2_control_arm(
             &g_control,

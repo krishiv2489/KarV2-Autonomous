@@ -53,6 +53,7 @@ typedef struct {
     uint32_t crc32;
 } Kv2ConfigBlob;
 
+bool kv2_ground_profile_matches(const Kv2Config *cfg);
 void kv2_config_defaults(Kv2Config *cfg);
 bool kv2_config_validate(const Kv2Config *cfg);
 bool kv2_config_all_ppr_calibrated(const Kv2Config *cfg);

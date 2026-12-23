@@ -6,11 +6,13 @@ import copy
 import datetime as dt
 import math
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+from .motion_limits import Envelope, envelope, positive
 
 
 class ProfileValidationError(ValueError):
@@ -97,13 +99,14 @@ class RobotProfileSummary:
     imu_timeout_s: float
     cmd_timeout_s: float
     provisional_fields: tuple[str, ...]
+    motion: Envelope | None = None
 
     @property
     def ppr_calibrated(self) -> bool:
         return all(p >= 1.0 for p in self.encoder_ppr)
 
 
-def load_and_validate_robot_profile(path: Path) -> tuple[dict[str, Any], RobotProfileSummary]:
+def load_and_validate_robot_profile(path: Path, *, simulated: bool = False) -> tuple[dict[str, Any], RobotProfileSummary]:
     if not path.is_file():
         raise ProfileValidationError(f"Robot profile not found: {path}")
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -139,10 +142,15 @@ def load_and_validate_robot_profile(path: Path) -> tuple[dict[str, Any], RobotPr
         raise ProfileValidationError("mcu.max_duty_pct must be 1–35")
     max_rpm = float(_validate_bounded_scalar(mcu.get("max_rpm"), "mcu.max_rpm"))
 
+    if not 5 <= max_rpm <= 150:
+        raise ProfileValidationError("mcu.max_rpm must be 5–150 RPM")
+
     wheels = raw["wheels"]
     if wheels.get("order") != ["FL", "FR", "RL", "RR"]:
         raise ProfileValidationError("wheels.order must be ['FL', 'FR', 'RL', 'RR']")
     ppr = tuple(_validate_bounded_list(wheels.get("encoder_ppr"), "wheels.encoder_ppr", length=4))
+    if any(x != 0 and not 1 <= x <= 100000 for x in ppr):
+        raise ProfileValidationError("PPR must be zero or within firmware bounds")
     invert = tuple(int(v) for v in _validate_bounded_list(wheels.get("motor_invert"), "wheels.motor_invert", length=4, allow_int=True))
     kp = tuple(_validate_bounded_list(wheels.get("pid_kp"), "wheels.pid_kp", length=4))
     ki = tuple(_validate_bounded_list(wheels.get("pid_ki"), "wheels.pid_ki", length=4))
@@ -250,7 +258,25 @@ def load_and_validate_robot_profile(path: Path) -> tuple[dict[str, Any], RobotPr
         cmd_timeout_s=cmd_to,
         provisional_fields=tuple(provisional),
     )
-    return raw, summary
+    for section, fields in ((mcu, ("max_rpm", "max_duty_pct", "watchdog_ms",
+                                   "reversal_deadtime_ms", "stall_timeout_ms")),
+                            (safety, tuple(safety))):
+        for field in fields:
+            for key in ("reason", "units", "origin"):
+                if not isinstance(section[field].get(key), str) or not section[field][key].strip():
+                    raise ProfileValidationError(f"{field} requires {key}")
+    evidence = raw.get("motion")
+    try:
+        limits = envelope(summary, evidence)
+        if limits and wheels["encoder_ppr"].get("origin") != "measured":
+            raise ProfileValidationError("loaded motion requires measured PPR")
+        if simulated:
+            simulated_ppr = positive(evidence.get("simulation_ppr"))
+            summary = replace(summary, encoder_ppr=(simulated_ppr,) * 4)
+            limits = envelope(summary, evidence, simulated=True)
+    except ValueError as exc:
+        raise ProfileValidationError(str(exc)) from exc
+    return raw, replace(summary, motion=limits)
 
 
 def diff_profiles(old: dict[str, Any], new: dict[str, Any], prefix: str = "") -> list[tuple[str, Any, Any]]:
@@ -327,3 +353,11 @@ def validate_mission_profile(path: Path, *, require_approved_for_live: bool = Tr
     if not isinstance(checkpoints, list) or len(checkpoints) == 0:
         raise ProfileValidationError("Mission profile must define >= 1 checkpoint")
     return raw, issues
+
+
+def node_profile(path: str, *, simulated: bool) -> RobotProfileSummary:
+    """Resolve the same installed YAML for standalone nodes and launch."""
+    if not path:
+        from ament_index_python.packages import get_package_share_directory
+        path = Path(get_package_share_directory("karv2_description")) / "config/robot_profile.yaml"
+    return load_and_validate_robot_profile(Path(path), simulated=simulated)[1]

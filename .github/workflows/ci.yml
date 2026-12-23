@@ -91,6 +91,8 @@ jobs:
             ros-jazzy-diagnostic-msgs ros-jazzy-nav2-msgs ros-jazzy-nav-msgs \
             ros-jazzy-rosidl-default-generators ros-jazzy-sensor-msgs \
             ros-jazzy-tf2-ros-py ros-jazzy-xacro
+      - name: Check generated firmware limits against the robot profile
+        run: python3 scripts/generate_motion_profile.py --check
       - name: Build all six workspace packages
         working-directory: ros_ws
         run: |

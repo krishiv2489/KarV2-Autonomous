@@ -15,7 +15,7 @@ static void make_calibrated_cfg(Kv2Config *cfg)
         cfg->encoder_ppr[i] = 200.0f;
     }
     cfg->max_duty_pct = 35;
-    cfg->max_rpm = 90.0f;
+    cfg->max_rpm = KV2_PROFILE_MAX_RPM;
     cfg->watchdog_ms = 300;
     cfg->reversal_deadtime_ms = 80;
     cfg->stall_timeout_ms = 300;
@@ -30,7 +30,7 @@ static void make_low_speed_cfg(Kv2Config *cfg)
     cfg->encoder_ppr[KV2_WHEEL_RL] = 20.3f;
     cfg->encoder_ppr[KV2_WHEEL_RR] = 19.9f;
     cfg->max_duty_pct = 35;
-    cfg->max_rpm = 75.0f;
+    cfg->max_rpm = KV2_PROFILE_MAX_RPM;
     cfg->watchdog_ms = 300;
     cfg->stall_timeout_ms = 600;
 }
@@ -168,14 +168,14 @@ static void test_arm_watchdog_reversal_and_stop(void)
     assert(kv2_control_all_zero_applied(&core));
 
     /* Reject wrong config revision */
-    assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH, 111, 99, 30, 60.0f, 20) ==
+    assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH, 111, 99, 30, 12.0f, 20) ==
            KV2_ARM_REJECT_CONFIG_REV_MISMATCH);
 
     /* Reject RPM arm if uncalibrated */
     Kv2Config uncal = cfg;
     uncal.encoder_ppr[3] = 0.0f;
     kv2_control_apply_config(&core, &uncal);
-    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 111, 1, 30, 60.0f, 20) ==
+    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 111, 1, 30, 12.0f, 20) ==
            KV2_ARM_REJECT_PPR_UNCALIBRATED);
     kv2_control_apply_config(&core, &cfg);
 
@@ -185,12 +185,12 @@ static void test_arm_watchdog_reversal_and_stop(void)
 
     /* Arm in bench duty mode */
     sin.physical_inhibit_configured = true;
-    assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH, 111, 1, 30, 60.0f, 20) ==
+    assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH, 111, 1, 30, 12.0f, 20) ==
            KV2_ARM_REJECT_NONE);
     assert(core.state == KV2_STATE_ARMED_IDLE);
 
     /* Second owner cannot arm while armed */
-    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 222, 1, 30, 60.0f, 25) ==
+    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 222, 1, 30, 12.0f, 25) ==
            KV2_ARM_REJECT_ALREADY_ARMED);
 
     int16_t d_fwd[4] = {20, 20, 20, 20};
@@ -235,7 +235,7 @@ static void test_arm_watchdog_reversal_and_stop(void)
     assert(core.state == KV2_STATE_FAULT);
     assert(kv2_control_all_zero_applied(&core));
     assert((core.fault_flags & KV2_FAULT_WATCHDOG) != 0u);
-    assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH, 112, 1, 30, 60.0f, 341) ==
+    assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH, 112, 1, 30, 12.0f, 341) ==
            KV2_ARM_REJECT_FAULT_ACTIVE);
     assert(kv2_control_clear_latch_and_fault(&core, 341));
     assert(core.state == KV2_STATE_DISARMED);
@@ -248,14 +248,14 @@ static void test_closed_loop_pid_and_stall_and_inhibit(void)
     Kv2ControlCore core;
     kv2_control_init(&core, &cfg, true);
 
-    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 500, 1, 35, 90.0f, 100) ==
+    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 500, 1, 35, 12.0f, 100) ==
            KV2_ARM_REJECT_NONE);
 
     int16_t d_zero[4] = {0, 0, 0, 0};
-    float r_tgt[4] = {40.0f, 40.0f, 40.0f, 40.0f};
+    float r_tgt[4] = {12.0f, 12.0f, 12.0f, 12.0f};
     assert(kv2_control_accept_command(&core, 500, 1, 300, KV2_CMD_VELOCITY_RPM, KV2_OWNER_AUTONOMY, d_zero, r_tgt, 100));
 
-    /* Feed steady encoder pulses matching ~40 RPM (200 PPR -> 133.33 Hz = 1.333 counts / 10ms) */
+    /* Feed steady encoder pulses matching 12 RPM (200 PPR, 40 counts/s) */
     Kv2ControlSensorInput sin = {
         .stamp_us = 100000ULL,
         .encoder_count = {0, 0, 0, 0},
@@ -266,7 +266,7 @@ static void test_closed_loop_pid_and_stall_and_inhibit(void)
     for (int t = 1; t <= 20; ++t) {
         const uint64_t ms = (uint64_t)(100 + t * 10);
         sin.stamp_us = ms * 1000ULL;
-        const int64_t cnt = (int64_t)((t * 4) / 3);
+        const int64_t cnt = (int64_t)((t * 2) / 5);
         for (int w = 0; w < 4; ++w) {
             sin.encoder_count[w] = cnt;
         }
@@ -283,7 +283,7 @@ static void test_closed_loop_pid_and_stall_and_inhibit(void)
     for (int t = 21; t <= 60; ++t) {
         const uint64_t ms = (uint64_t)(100 + t * 10);
         sin.stamp_us = ms * 1000ULL;
-        const int64_t cnt = (int64_t)((t * 4) / 3);
+        const int64_t cnt = (int64_t)((t * 2) / 5);
         sin.encoder_count[0] = cnt;
         sin.encoder_count[1] = cnt;
         sin.encoder_count[2] = cnt;
@@ -299,7 +299,7 @@ static void test_closed_loop_pid_and_stall_and_inhibit(void)
 
     /* Clear stall fault, test physical inhibit trip & no-restart on reclosure */
     assert(kv2_control_clear_latch_and_fault(&core, 800));
-    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 501, 1, 35, 90.0f, 810) ==
+    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 501, 1, 35, 12.0f, 810) ==
            KV2_ARM_REJECT_NONE);
     assert(kv2_control_accept_command(&core, 501, 1, 300, KV2_CMD_VELOCITY_RPM, KV2_OWNER_AUTONOMY, d_zero, r_tgt, 810));
     sin.stamp_us = 820000ULL;
@@ -314,12 +314,12 @@ static void test_closed_loop_pid_and_stall_and_inhibit(void)
     sin.physical_inhibit = KV2_INHIBIT_RELEASED_RUN;
     kv2_control_tick(&core, &sin, 830);
     assert(core.state == KV2_STATE_FAULT);
-    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 502, 1, 35, 90.0f, 840) ==
+    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 502, 1, 35, 12.0f, 840) ==
            KV2_ARM_REJECT_FAULT_ACTIVE);
 
     /* Feedback loss while armed is also a latched inhibit fault. */
     assert(kv2_control_clear_latch_and_fault(&core, 900));
-    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 503, 1, 35, 90.0f, 910) ==
+    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 503, 1, 35, 12.0f, 910) ==
            KV2_ARM_REJECT_NONE);
     assert(kv2_control_accept_command(&core, 503, 1, 300, KV2_CMD_VELOCITY_RPM, KV2_OWNER_AUTONOMY, d_zero, r_tgt, 910));
     sin.stamp_us = 920000ULL;
@@ -633,8 +633,8 @@ static void test_recorded_rpm12_slow_progress_and_bounded_loss_of_motion(void)
 
 static void test_repeated_low_speed_targets_converge(void)
 {
-    const float targets[] = {10.0f, 12.0f, 15.0f};
-    const uint64_t periods_ms[] = {300u, 250u, 200u};
+    const float targets[] = {10.0f, 12.0f, 7.5f};
+    const uint64_t periods_ms[] = {300u, 250u, 400u};
 
     for (size_t target_index = 0; target_index < sizeof(targets) / sizeof(targets[0]); ++target_index) {
         Kv2Config cfg;
@@ -761,11 +761,11 @@ static void test_wheel_test_and_agent_loss(void)
     assert(kv2_control_all_zero_applied(&core));
 
     /* Agent loss while armed must latch STOP */
-    assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH, 777, 1, 30, 60.0f, 500) ==
+    assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH, 777, 1, 30, 12.0f, 500) ==
            KV2_ARM_REJECT_NONE);
     kv2_control_on_agent_lost(&core, 520);
     assert(core.state == KV2_STATE_STOP_LATCHED);
-    assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH, 778, 1, 30, 60.0f, 530) ==
+    assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH, 778, 1, 30, 12.0f, 530) ==
            KV2_ARM_REJECT_STOP_LATCHED);
 }
 
@@ -829,23 +829,72 @@ static void test_first_pulse_only(void)
     Kv2ControlCore core;
     Kv2ControlSensorInput in = released_input();
     kv2_control_init(&core, &cfg, true);
-    assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_RPM, 0, 3, 3000, 42, false, 0) == 0);
+    assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_RPM, 0, 3, 3000, 42, false, 0)
+           == KV2_TEST_REJECT_INVALID_ARGS);
+    assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_RPM, 0, 5.5f, 3000, 42, false, 0) == 0);
     in.stamp_us = 10000;
     tick_with_client(&core, &in, 10);
-    assert(core.startup_window_ms[0] == 1156);
+    assert(core.startup_window_ms[0] == 699);
     in.encoder_count[0] = 1;
-    in.stamp_us = 900000;
-    tick_with_client(&core, &in, 900);
+    in.stamp_us = 650000;
+    tick_with_client(&core, &in, 650);
     assert(!core.stall_startup[0] && !core.fault_flags);
-    in.stamp_us = 1500000;
-    tick_with_client(&core, &in, 1500);
+    in.stamp_us = 1250000;
+    tick_with_client(&core, &in, 1250);
     assert(core.fault_flags & KV2_FAULT_STALL_FL);
     cfg.encoder_ppr[0] = 1;
     kv2_control_init(&core, &cfg, true);
-    assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_RPM, 0, 1, 5000, 42, false, 0) == 0);
-    in.stamp_us = 10000;
-    tick_with_client(&core, &in, 10);
-    assert(core.startup_window_ms[0] == 5000);
+    /* Exercise the defensive cap independently of command admission. */
+    core.target_rpm[0] = 1;
+    assert(kv2_startup_stall_window_ms(&core, 0) == 5000);
+    core.target_rpm[0] = 0;
+    assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_RPM, 0, 1, 5000, 42, false, 0)
+           == KV2_TEST_REJECT_INVALID_ARGS);
+}
+
+static void test_legacy_rpm_readback(void)
+{
+    Kv2Config old, restored;
+    make_low_speed_cfg(&old);
+    old.generation = 8;
+    old.max_rpm = 75;
+    old.max_duty_pct = 25;
+    old.watchdog_ms = 200;
+    Kv2ConfigBlob blob;
+    kv2_config_to_blob(&old, &blob);
+    assert(kv2_config_from_blob(&blob, &restored));
+    assert(!restored.persisted && restored.max_rpm == KV2_PROFILE_MAX_RPM);
+    assert(restored.watchdog_ms == 200 && restored.max_duty_pct == 25);
+    assert(restored.encoder_ppr[0] == old.encoder_ppr[0] && blob.max_rpm == 75);
+    assert(!kv2_ground_profile_matches(&restored));
+    old.max_rpm = 151;
+    kv2_config_to_blob(&old, &blob);
+    assert(!kv2_config_from_blob(&blob, &restored));
+}
+
+static void test_rpm_envelope(void)
+{
+    Kv2Config cfg;
+    make_low_speed_cfg(&cfg);
+    cfg.max_rpm = 75;
+    assert(!kv2_config_validate(&cfg));
+    cfg.max_rpm = 12;
+    Kv2ControlCore core;
+    kv2_control_init(&core, &cfg, true);
+    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 42,
+                           cfg.revision, 35, 13, 0) == KV2_ARM_REJECT_INVALID_LIMITS);
+    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 42,
+                           cfg.revision, 25, 12, 0) == KV2_ARM_REJECT_INVALID_LIMITS);
+    assert(kv2_control_arm(&core, KV2_ARM_AUTONOMY_RPM, KV2_OWNER_AUTONOMY, 42,
+                           cfg.revision, 35, 12, 0) == 0);
+    int16_t zero[4] = {0};
+    float rpm[4] = {0, 12, 0, 12};
+    assert(kv2_control_accept_command(&core, 42, 1, 300, KV2_CMD_VELOCITY_RPM,
+                                      KV2_OWNER_AUTONOMY, zero, rpm, 10));
+    rpm[2] = -5;
+    assert(!kv2_control_accept_command(&core, 42, 2, 300, KV2_CMD_VELOCITY_RPM,
+                                       KV2_OWNER_AUTONOMY, zero, rpm, 20));
+    assert(core.last_cmd_ms == 10 && core.last_seq == 1);
 }
 
 static void test_finite_boundaries(void)
@@ -910,7 +959,7 @@ static void test_lease_expiry_in_every_motion_mode(void)
             const float targets[4] = {12, 0, 0, 0};
             const uint8_t owner = rpm ? KV2_OWNER_AUTONOMY : KV2_OWNER_MANUAL_BENCH;
             assert(kv2_control_arm(&core, rpm ? KV2_ARM_AUTONOMY_RPM : KV2_ARM_BENCH_DUTY,
-                                   owner, 42, cfg.revision, 35, 75, 0) == KV2_ARM_REJECT_NONE);
+                                   owner, 42, cfg.revision, 35, 12, 0) == KV2_ARM_REJECT_NONE);
             assert(kv2_control_accept_command(&core, 42, 1, 5000,
                     rpm ? KV2_CMD_VELOCITY_RPM : KV2_CMD_BENCH_DUTY, owner, duty, targets, 0));
         }
@@ -942,7 +991,7 @@ static void test_all_output_paths(void)
                                                1, 12, 2000, 42, false, 0) == 0);
             } else {
                 assert(kv2_control_arm(&core, rpm ? KV2_ARM_AUTONOMY_RPM : KV2_ARM_BENCH_DUTY,
-                                       KV2_OWNER_CALIBRATION, 42, cfg.revision, 35, 75, 0) == 0);
+                                       KV2_OWNER_CALIBRATION, 42, cfg.revision, 35, 12.0f, 0) == 0);
             }
             if (failure == 0) in.physical_inhibit_configured = false;
             if (failure == 1) in.physical_inhibit = KV2_INHIBIT_UNKNOWN;
@@ -988,7 +1037,7 @@ static void test_noncounting_encoder_in_manual_and_finite_duty(void)
                            -1, 0, 2000, 42, false, 0) == KV2_TEST_REJECT_NONE);
                 } else {
                     assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH,
-                           42, cfg.revision, 35, 75, 0) == KV2_ARM_REJECT_NONE);
+                           42, cfg.revision, 35, 12, 0) == KV2_ARM_REJECT_NONE);
                 }
                 const int anchor = initial_pulse ? 100 : 10;
                 for (int t = 10; t <= anchor + 600; ++t) {
@@ -1026,17 +1075,17 @@ static void test_arm_limits_do_not_fall_back_on_invalid_input(void)
     make_low_speed_cfg(&cfg);
     Kv2ControlCore core;
     kv2_control_init(&core, &cfg, true);
-    const float invalid[] = {-1, 0.5f, 76, NAN, INFINITY};
+    const float invalid[] = {-1, 0.5f, 13, NAN, INFINITY};
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
         assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH,
                42, cfg.revision, 35, invalid[i], 0) == KV2_ARM_REJECT_INVALID_LIMITS);
         assert(core.state == KV2_STATE_DISARMED && core.session_id == 0);
     }
     assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH,
-           42, cfg.revision, 36, 75, 0) == KV2_ARM_REJECT_INVALID_LIMITS);
+           42, cfg.revision, 36, 12, 0) == KV2_ARM_REJECT_INVALID_LIMITS);
     assert(kv2_control_arm(&core, KV2_ARM_BENCH_DUTY, KV2_OWNER_MANUAL_BENCH,
            42, cfg.revision, 0, 0, 0) == KV2_ARM_REJECT_NONE);
-    assert(core.session_max_duty_pct == 35 && core.session_max_rpm == 75);
+    assert(core.session_max_duty_pct == 35 && core.session_max_rpm == 12);
 }
 
 int main(void)
@@ -1057,6 +1106,8 @@ int main(void)
     test_first_pulse_only();
     test_finite_boundaries();
     test_lease_expiry_in_every_motion_mode();
+    test_legacy_rpm_readback();
+    test_rpm_envelope();
     test_all_output_paths();
     test_noncounting_encoder_in_manual_and_finite_duty();
     test_arm_limits_do_not_fall_back_on_invalid_input();

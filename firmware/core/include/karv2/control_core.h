@@ -178,6 +178,7 @@ typedef struct {
     Kv2WheelTestState wheel_test;
 } Kv2ControlCore;
 
+uint32_t kv2_startup_stall_window_ms(const Kv2ControlCore *core, int wheel);
 void kv2_control_init(Kv2ControlCore *core, const Kv2Config *initial_cfg, bool motor_output_ready);
 void kv2_control_set_motor_ready(Kv2ControlCore *core, bool ready);
 void kv2_control_latch_fault(Kv2ControlCore *core, uint32_t fault_bit, uint64_t now_ms);
