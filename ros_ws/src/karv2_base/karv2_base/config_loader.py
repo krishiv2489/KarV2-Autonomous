@@ -6,11 +6,13 @@ import copy
 import datetime as dt
 import math
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+from .motion_limits import Envelope, envelope, positive
 
 
 class ProfileValidationError(ValueError):
@@ -97,13 +99,14 @@ class RobotProfileSummary:
     imu_timeout_s: float
     cmd_timeout_s: float
     provisional_fields: tuple[str, ...]
+    motion: Envelope | None = None
 
     @property
     def ppr_calibrated(self) -> bool:
         return all(p >= 1.0 for p in self.encoder_ppr)
 
 
-def load_and_validate_robot_profile(path: Path) -> tuple[dict[str, Any], RobotProfileSummary]:
+def load_and_validate_robot_profile(path: Path, *, simulated: bool = False) -> tuple[dict[str, Any], RobotProfileSummary]:
     if not path.is_file():
         raise ProfileValidationError(f"Robot profile not found: {path}")
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -250,7 +253,23 @@ def load_and_validate_robot_profile(path: Path) -> tuple[dict[str, Any], RobotPr
         cmd_timeout_s=cmd_to,
         provisional_fields=tuple(provisional),
     )
-    return raw, summary
+    for section, fields in ((mcu, ("max_rpm", "max_duty_pct", "watchdog_ms",
+                                   "reversal_deadtime_ms", "stall_timeout_ms")),
+                            (safety, ("max_linear_vel_mps", "max_angular_vel_rad_s"))):
+        for field in fields:
+            for key in ("reason", "units", "origin"):
+                if not isinstance(section[field].get(key), str) or not section[field][key].strip():
+                    raise ProfileValidationError(f"{field} requires {key}")
+    evidence = raw.get("motion")
+    try:
+        limits = envelope(summary, evidence)
+        if simulated:
+            simulated_ppr = positive(evidence.get("simulation_ppr"))
+            summary = replace(summary, encoder_ppr=(simulated_ppr,) * 4)
+            limits = envelope(summary, evidence, simulated=True)
+    except ValueError as exc:
+        raise ProfileValidationError(str(exc)) from exc
+    return raw, replace(summary, motion=limits)
 
 
 def diff_profiles(old: dict[str, Any], new: dict[str, Any], prefix: str = "") -> list[tuple[str, Any, Any]]:

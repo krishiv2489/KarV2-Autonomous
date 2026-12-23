@@ -6,7 +6,7 @@
 metadata:
   schema_version: 1
   profile_name: "karv2_default"
-  revision: 2
+  revision: 3
   calibration_date: null          # ISO-8601 UTC timestamp once calibrated, else null
   calibrated_by: null
   notes: "Measured frame/wheel envelope integrated; effective skid-steer track, final footprint, IMU chip offset, LiDAR scan-plane pose, encoder PPR, and safety parameters remain explicitly provisional until their gated tests are complete."
@@ -20,6 +20,7 @@ mcu:
   status_hz: 4.0                  # Provisional 2-5 Hz
   cmd_hz: 20.0                    # Command publish rate
   watchdog_ms:
+    reason: "Expire after at most six missed 20 Hz updates."
     value: 300
     units: "ms"
     min: 100
@@ -27,6 +28,7 @@ mcu:
     origin: "measured"            # S1 watchdog ceiling
     apply_condition: "disarmed_restart_not_required"
   reversal_deadtime_ms:
+    reason: "Hold the bridge at zero before changing polarity."
     value: 80
     units: "ms"
     min: 80
@@ -34,6 +36,7 @@ mcu:
     origin: "measured"
     apply_condition: "disarmed_restart_not_required"
   stall_timeout_ms:
+    reason: "Bound sustained loss of encoder progress after acquisition."
     value: 600
     units: "ms"
     min: 200
@@ -41,6 +44,7 @@ mcu:
     origin: "provisional"
     apply_condition: "disarmed_restart_not_required"
   max_duty_pct:
+    reason: "Temporary electrical ceiling pending fuse and independent cutoff verification."
     value: 35
     units: "percent"
     min: 5
@@ -48,12 +52,25 @@ mcu:
     origin: "provisional"
     apply_condition: "disarmed_restart_not_required"
   max_rpm:
-    value: 75.0
+    reason: "Round down the weakest simultaneous lifted result at 30 percent (RR 12.1 RPM)."
+    value: 12.0
     units: "rpm"
     min: 10.0
     max: 120.0
     origin: "provisional"
     apply_condition: "disarmed_restart_not_required"
+
+motion:
+  source: "docs/HANDOFF.md, Dec 19 lifted simultaneous one-second sweep, FL FR RL RR"
+  # No 35% simultaneous row. Never interpolate or borrow the isolation results.
+  lifted_rpm_by_duty_pct:
+    10: [0.0, 0.0, 0.0, 0.0]
+    20: [9.0, 9.0, 5.9, 0.0]
+    30: [15.1, 18.0, 17.7, 12.1]
+  startup_duty_pct: [22, 22, 22, 27]  # Historical controller floors, not loaded breakaway
+  pulse_margin_ms: 10  # Reserve one control period before the tracking deadline
+  simulation_ppr: 200.0  # Synthetic fixture only, never a hardware calibration
+  loaded: UNKNOWN  # Requires reviewed, direction-specific measurements. See docs/MOTION.md.
 
 wheels:
   order: ["FL", "FR", "RL", "RR"]
@@ -278,14 +295,16 @@ sensors:
 
 safety:
   max_linear_vel_mps:
-    value: 0.12                   # Provisional safe crawl for initial supervised floor test
+    reason: "Provisional half wheel-speed budget, rounded down for combined motion."
+    value: 0.021
     units: "m/s"
-    min: 0.03
+    min: 0.001
     max: 0.50
     origin: "provisional"
     apply_condition: "restart_nav"
   max_angular_vel_rad_s:
-    value: 0.70
+    reason: "Reserve 0.021 m/s at half the provisional 0.300 m effective track."
+    value: 0.14
     units: "rad/s"
     min: 0.10
     max: 2.00
@@ -308,7 +327,7 @@ safety:
   max_side_disagreement_mps:
     value: 0.15
     units: "m/s"
-    min: 0.03
+    min: 0.001
     max: 0.50
     origin: "provisional"
     apply_condition: "restart_base"
