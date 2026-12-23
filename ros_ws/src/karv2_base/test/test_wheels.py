@@ -59,3 +59,16 @@ def test_logical_motion_and_odometry(v, w, signs):
     assert tuple(1 if a > 0 else -1 for a in out.wheel_angles_rad) == signs
     assert (out.vx_mps * v > 0 if v else out.vx_mps == 0)
     assert (out.vyaw_rad_s * w > 0 if w else out.vyaw_rad_s == 0)
+
+
+def test_simulated_feedback_hides_unobservable_direction():
+    import math
+    from karv2_base.kinematics import (
+        DIR_FORWARD, DIR_REVERSE, DIR_UNKNOWN, DIR_ZERO, simulated_feedback,
+    )
+    for target, actual in ((0, 3), (0, -3), (3, -1), (-3, 1)):
+        direction, rpm = simulated_feedback(target, actual)
+        assert direction == DIR_UNKNOWN and math.isnan(rpm)
+    assert simulated_feedback(0, 0) == (DIR_ZERO, 0)
+    assert simulated_feedback(3, 2) == (DIR_FORWARD, 2)
+    assert simulated_feedback(-3, -2) == (DIR_REVERSE, -2)

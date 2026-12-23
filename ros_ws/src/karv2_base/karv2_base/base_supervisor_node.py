@@ -91,6 +91,7 @@ class KarV2BaseSupervisorNode(Node):
 
         self._profile = self._load_profile_summary()
         self._rpm_config_matches = False
+        self._synced_invert = None
         self._clock_mapper = MonotonicMcuClock()
         self._odom = SkidSteerOdometry(
             wheel_diameter_m=self._profile.wheel_diameter_m if self._profile else 0.070,
@@ -263,6 +264,10 @@ class KarV2BaseSupervisorNode(Node):
     def _on_mcu_status(self, msg: McuStatus) -> None:
         need_cfg_sync = False
         with self._lock:
+            if self._last_status is None or self._last_status.boot_id != msg.boot_id:
+                self._synced_config_rev = None
+                self._synced_invert = None
+                self._rpm_config_matches = False
             self._last_status = msg
             self._last_status_mono = time.monotonic()
             if msg.state in {
@@ -285,9 +290,9 @@ class KarV2BaseSupervisorNode(Node):
                 self._config_sync_inflight = True
                 need_cfg_sync = True
         if need_cfg_sync:
-            self._sync_mcu_config_async()
+            self._sync_mcu_config_async(msg.boot_id)
 
-    def _sync_mcu_config_async(self) -> None:
+    def _sync_mcu_config_async(self, boot_id: int) -> None:
         if not self._mcu_cfg_cli.service_is_ready():
             with self._lock:
                 self._config_sync_inflight = False
@@ -300,6 +305,10 @@ class KarV2BaseSupervisorNode(Node):
                 res = f.result()
                 if res is not None and res.accepted:
                     with self._lock:
+                        if (self._last_status is None or self._last_status.boot_id != boot_id
+                                or res.config_rev != self._last_status.config_rev):
+                            return
+                        self._synced_invert = tuple(res.motor_invert)
                         self._odom.encoder_ppr = tuple(float(x) for x in res.encoder_ppr)
                         self._rpm_config_matches = (
                             res.stall_timeout_ms == self._profile.stall_timeout_ms and
@@ -535,6 +544,9 @@ class KarV2BaseSupervisorNode(Node):
                 epoch_before = self._stop_epoch
                 status = self._last_status
                 status_mono = self._last_status_mono
+                direction_ok = (status is not None and self._synced_config_rev == status.config_rev
+                                and self._synced_invert == self._profile.motor_invert)
+                rpm_matches = self._rpm_config_matches
             now_m = time.monotonic()
             if status is None or status_mono is None or (now_m - status_mono) > max(self._mcu_timeout_s, 1.0):
                 res.accepted = False
@@ -558,9 +570,8 @@ class KarV2BaseSupervisorNode(Node):
                 return res
             duty, rpm = limits
             autonomy = req.action == SupervisorArm.Request.ACTION_ARM_AUTONOMY_RPM
-            if autonomy and (not status.ppr_calibrated or not self._profile.motion
-                             or self._synced_config_rev != status.config_rev
-                             or not self._rpm_config_matches):
+            if not direction_ok or (autonomy and (
+                    not status.ppr_calibrated or not self._profile.motion or not rpm_matches)):
                 res.accepted = False
                 res.gate_reason = GATE_REASON_CALIBRATION_INCOMPLETE
                 res.mcu_state = status.state

@@ -511,3 +511,12 @@ def evaluate_supervisor_gate(
     if not cmd_fresh:
         return GateEvaluation(False, GATE_REASON_CMD_TIMEOUT, must_stop=False)
     return GateEvaluation(True, GATE_REASON_OK, must_stop=False)
+
+
+def simulated_feedback(target: float, actual: float) -> tuple[int, float]:
+    """Hide simulator ground truth if coasting or still reversing."""
+    if actual == 0:
+        return DIR_ZERO, 0.0
+    if target * actual <= 0:
+        return DIR_UNKNOWN, math.nan
+    return (DIR_FORWARD if target > 0 else DIR_REVERSE), actual
