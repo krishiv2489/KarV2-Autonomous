@@ -168,10 +168,31 @@ bool kv2_config_from_blob(const Kv2ConfigBlob *blob, Kv2Config *cfg)
     tmp.watchdog_ms = blob->watchdog_ms;
     tmp.reversal_deadtime_ms = blob->reversal_deadtime_ms;
     tmp.max_rpm = blob->max_rpm;
+    /* Preserve stricter limits and calibration from a valid pre-B2 slot.
+     * Narrow the RAM copy only. Do not rewrite either NVS slot at boot. */
+    if (tmp.max_rpm > KV2_PROFILE_MAX_RPM && tmp.max_rpm <= KV2_HARD_MAX_RPM) {
+        tmp.max_rpm = KV2_PROFILE_MAX_RPM;
+        tmp.persisted = false;
+    }
     tmp.stall_timeout_ms = blob->stall_timeout_ms;
     if (!kv2_config_validate(&tmp)) {
         return false;
     }
     *cfg = tmp;
+    return true;
+}
+
+bool kv2_ground_profile_matches(const Kv2Config *cfg)
+{
+    static const float ppr[] = KV2_PROFILE_PPR;
+    if (!KV2_PROFILE_GROUND_READY || !kv2_config_validate(cfg) ||
+        cfg->stall_timeout_ms != KV2_PROFILE_STALL_MS) {
+        return false;
+    }
+    for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
+        if (cfg->encoder_ppr[i] != ppr[i]) {
+            return false;
+        }
+    }
     return true;
 }

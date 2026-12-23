@@ -844,8 +844,32 @@ static void test_first_pulse_only(void)
     assert(core.fault_flags & KV2_FAULT_STALL_FL);
     cfg.encoder_ppr[0] = 1;
     kv2_control_init(&core, &cfg, true);
+    /* Exercise the defensive cap independently of command admission. */
+    core.target_rpm[0] = 1;
+    assert(kv2_startup_stall_window_ms(&core, 0) == 5000);
+    core.target_rpm[0] = 0;
     assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_RPM, 0, 1, 5000, 42, false, 0)
            == KV2_TEST_REJECT_INVALID_ARGS);
+}
+
+static void test_legacy_rpm_readback(void)
+{
+    Kv2Config old, restored;
+    make_low_speed_cfg(&old);
+    old.generation = 8;
+    old.max_rpm = 75;
+    old.max_duty_pct = 25;
+    old.watchdog_ms = 200;
+    Kv2ConfigBlob blob;
+    kv2_config_to_blob(&old, &blob);
+    assert(kv2_config_from_blob(&blob, &restored));
+    assert(!restored.persisted && restored.max_rpm == KV2_PROFILE_MAX_RPM);
+    assert(restored.watchdog_ms == 200 && restored.max_duty_pct == 25);
+    assert(restored.encoder_ppr[0] == old.encoder_ppr[0] && blob.max_rpm == 75);
+    assert(!kv2_ground_profile_matches(&restored));
+    old.max_rpm = 151;
+    kv2_config_to_blob(&old, &blob);
+    assert(!kv2_config_from_blob(&blob, &restored));
 }
 
 static void test_rpm_envelope(void)
@@ -1082,6 +1106,7 @@ int main(void)
     test_first_pulse_only();
     test_finite_boundaries();
     test_lease_expiry_in_every_motion_mode();
+    test_legacy_rpm_readback();
     test_rpm_envelope();
     test_all_output_paths();
     test_noncounting_encoder_in_manual_and_finite_duty();
