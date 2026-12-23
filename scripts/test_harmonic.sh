@@ -3,12 +3,12 @@ set -eo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 python3 -c 'from karv2_gazebo.isolation import check_isolation; check_isolation()'
 log=$(mktemp)
-# Let launch signal its own children once. Reserve process-group termination for a hang.
-setsid ros2 launch karv2_gazebo harmonic.launch.py >"$log" 2>&1 &
+# Background shell jobs inherit ignored SIGINT. Restore terminal semantics for launch.
+setsid env --default-signal=INT,QUIT ros2 launch karv2_gazebo harmonic.launch.py >"$log" 2>&1 &
 pid=$!
 cleanup() {
   result=$?
-  kill -INT "$pid" 2>/dev/null || true
+  kill -INT -- "-$pid" 2>/dev/null || true
   for attempt in {1..100}; do
     kill -0 "$pid" 2>/dev/null || break
     sleep .1

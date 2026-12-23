@@ -32,7 +32,6 @@ def instrument(xml, sensors):
         sensor = ET.SubElement(mount, "sensor", name=key, type=kind)
         ET.SubElement(sensor, "always_on").text = "true"
         ET.SubElement(sensor, "update_rate").text = str(rate)
-        ET.SubElement(sensor, "gz_frame_id").text = frame
         ET.SubElement(sensor, "topic").text = "/karv2/gz/" + key
         if key == "lidar":
             sensor.append(ET.fromstring("""
