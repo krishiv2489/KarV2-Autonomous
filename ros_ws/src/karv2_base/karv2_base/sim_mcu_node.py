@@ -43,7 +43,7 @@ def _ray_aabb_distance(ox: float, oy: float, dx: float, dy: float, xmin: float, 
 class KarV2SimMcuNode(Node):
     """Virtual ESP32 MCU + 2D raycast LaserScan for software-only sim/regression testing."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, external_physics=False) -> None:
         super().__init__("karv2_sim_mcu")
         self.declare_parameter("start_x_m", 1.5)
         self.declare_parameter("start_y_m", 1.5)
@@ -63,6 +63,7 @@ class KarV2SimMcuNode(Node):
         self._laser_dx = float(self.get_parameter("laser_offset_x_m").value)
 
         self._lock = threading.Lock()
+        self._external_physics = external_physics
         self._boot_id = 0x51A00001
         self._start_ns = time.monotonic_ns()
         self._sample_seq = 0
@@ -101,8 +102,10 @@ class KarV2SimMcuNode(Node):
         self.create_service(McuWheelTest, "/karv2/mcu/wheel_test", self._on_wheel_test)
 
         self._prev_t = time.monotonic()
-        self._sim_timer = self.create_timer(0.025, self._step_physics)  # 40 Hz
         self._status_timer = self.create_timer(0.25, self._pub_status)
+        if external_physics:
+            return
+        self._sim_timer = self.create_timer(0.025, self._step_physics)  # 40 Hz
         if self._publish_scan:
             self._scan_timer = self.create_timer(0.125, self._pub_scan)  # 8 Hz A1M8 realistic rate
 
@@ -110,6 +113,9 @@ class KarV2SimMcuNode(Node):
 
     def _now_us(self) -> int:
         return (time.monotonic_ns() - self._start_ns) // 1000
+
+    def _ready(self):
+        return True
 
     def _on_arm(self, req: McuArm.Request, res: McuArm.Response) -> McuArm.Response:
         with self._lock:
@@ -124,6 +130,9 @@ class KarV2SimMcuNode(Node):
             elif req.expected_config_rev != self._config_rev:
                 res.accepted = False
                 res.reject_reason = McuArm.Response.REJECT_CONFIG_REV_MISMATCH
+            elif not self._ready():
+                res.accepted = False
+                res.reject_reason = McuArm.Response.REJECT_MOTOR_HW_NOT_READY
             elif limits is None or (req.mode == McuArm.Request.MODE_ARM_AUTONOMY_RPM
                                     and not supports_session(self._profile.motion, *limits)):
                 res.accepted = False
@@ -208,7 +217,7 @@ class KarV2SimMcuNode(Node):
             res.request_id = req.request_id
             res.config_rev = self._config_rev
             res.config_generation = self._config_gen
-            res.persisted = True
+            res.persisted = not self._external_physics
             res.encoder_ppr = list(self._ppr)
             res.motor_invert = list(self._invert)
             res.pid_kp = list(self._pid_kp)
@@ -293,32 +302,7 @@ class KarV2SimMcuNode(Node):
             self._y += vx * math.sin(yaw_mid) * dt
             self._yaw = math.atan2(math.sin(self._yaw + wz * dt), math.cos(self._yaw + wz * dt))
 
-            ws = WheelState()
-            ws.mcu_stamp_us = now_us
-            ws.boot_id = self._boot_id
-            ws.sample_seq = self._sample_seq
-            ws.last_cmd_seq = self._last_seq
-            ws.session_id = self._session_id
-            ws.config_rev = self._config_rev
-            ws.state = self._state
-            ws.owner_id = self._owner
-            ws.fault_flags = 0
-            ws.encoder_valid = [1, 1, 1, 1]
-            ws.encoder_count = list(self._encoder_count)
-            feedback = [simulated_feedback(t, r) for t, r in zip(self._target_rpm, self._actual_rpm)]
-            ws.dir_estimate = [direction for direction, _ in feedback]
-            ws.rpm_valid = [int(math.isfinite(r)) for _, r in feedback]
-            ws.pulse_hz = [abs(r) / 60.0 * p for r, p in zip(self._actual_rpm, self._ppr)]
-            ws.measured_rpm = [r for _, r in feedback]
-            ws.target_rpm = list(self._target_rpm)
-            duties = [round(r / self._max_rpm * self._max_duty) for r in self._target_rpm]
-            if self._state == WheelState.STATE_ACTIVE_DUTY:
-                duties = [round(r / self._max_rpm * 100) for r in self._target_rpm]
-            ws.requested_duty_pct = duties
-            ws.applied_duty_pct = duties
-            ws.cmd_age_ms = max(0, min(65535, now_ms - self._last_cmd_ms))
-            ws.physical_inhibit = WheelState.INHIBIT_UNKNOWN
-
+            ws = self._wheel_message(now_us, now_ms)
             imu = ImuRaw()
             imu.mcu_stamp_us = now_us
             imu.boot_id = self._boot_id
@@ -332,6 +316,34 @@ class KarV2SimMcuNode(Node):
         self._ws_pub.publish(ws)
         self._imu_pub.publish(imu)
 
+    def _wheel_message(self, now_us, now_ms):
+        ws = WheelState()
+        ws.mcu_stamp_us = now_us
+        ws.boot_id = self._boot_id
+        ws.sample_seq = self._sample_seq
+        ws.last_cmd_seq = self._last_seq
+        ws.session_id = self._session_id
+        ws.config_rev = self._config_rev
+        ws.state = self._state
+        ws.owner_id = self._owner
+        ws.fault_flags = 0
+        ws.encoder_valid = [1, 1, 1, 1]
+        ws.encoder_count = list(self._encoder_count)
+        feedback = [simulated_feedback(t, r) for t, r in zip(self._target_rpm, self._actual_rpm)]
+        ws.dir_estimate = [direction for direction, _ in feedback]
+        ws.rpm_valid = [int(math.isfinite(r)) for _, r in feedback]
+        ws.pulse_hz = [abs(r) / 60.0 * p for r, p in zip(self._actual_rpm, self._ppr)]
+        ws.measured_rpm = [r for _, r in feedback]
+        ws.target_rpm = list(self._target_rpm)
+        duties = [round(r / self._max_rpm * self._max_duty) for r in self._target_rpm]
+        if self._state == WheelState.STATE_ACTIVE_DUTY:
+            duties = [round(r / self._max_rpm * 100) for r in self._target_rpm]
+        ws.requested_duty_pct = duties
+        ws.applied_duty_pct = duties
+        ws.cmd_age_ms = max(0, min(65535, now_ms - self._last_cmd_ms))
+        ws.physical_inhibit = WheelState.INHIBIT_UNKNOWN
+        return ws
+
     def _pub_status(self) -> None:
         now_us = self._now_us()
         with self._lock:
@@ -340,13 +352,13 @@ class KarV2SimMcuNode(Node):
             st.boot_id = self._boot_id
             st.config_rev = self._config_rev
             st.config_generation = self._config_gen
-            st.config_persisted = True
+            st.config_persisted = not self._external_physics
             st.ppr_calibrated = all(p >= 1.0 for p in self._ppr)
-            st.motor_output_ready = True
-            st.encoders_ready = True
-            st.imu_ready = True
-            st.imu_identity = 0x70
-            st.imu_address = 0x68
+            st.motor_output_ready = self._ready()
+            st.encoders_ready = st.motor_output_ready
+            st.imu_ready = st.motor_output_ready
+            st.imu_identity = 0 if self._external_physics else 0x70
+            st.imu_address = 0 if self._external_physics else 0x68
             st.state = self._state
             st.owner_id = self._owner
             st.session_id = self._session_id

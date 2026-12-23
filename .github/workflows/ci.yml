@@ -93,7 +93,7 @@ jobs:
             ros-jazzy-tf2-ros-py ros-jazzy-xacro
       - name: Check generated firmware limits against the robot profile
         run: python3 scripts/generate_motion_profile.py --check
-      - name: Build all six workspace packages
+      - name: Build workspace packages
         working-directory: ros_ws
         run: |
           source /opt/ros/jazzy/setup.bash
@@ -153,3 +153,42 @@ jobs:
           test "$ROS_DOMAIN_ID" = 94
           test "$ROS_AUTOMATIC_DISCOVERY_RANGE" = LOCALHOST
           python3 -m pytest -v src/karv2_base/test/test_base_ros_integration.py
+
+  harmonic:
+    name: Isolated Gazebo Harmonic physics
+    runs-on: ubuntu-24.04
+    container: ros:jazzy-ros-base
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: ros_ws
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      ROS_DOMAIN_ID: '95'
+      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+      GZ_PARTITION: karv2_b5
+      GZ_IP: 127.0.0.1
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Jazzy vendor packages and software renderer
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ros-jazzy-ros-gz-sim ros-jazzy-ros-gz-bridge \
+            ros-jazzy-robot-state-publisher ros-jazzy-xacro ros-jazzy-tf2-ros-py \
+            ros-jazzy-ament-cmake-pytest python3-colcon-common-extensions python3-pytest \
+            libgl1-mesa-dri libegl-mesa0 libglx-mesa0 build-essential
+      - name: Build simulation and run offline regressions
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon build --packages-up-to karv2_gazebo --parallel-workers 2
+          source install/setup.bash
+          python3 -m pytest -v src/karv2_gazebo/test
+      - name: Check real sensor bridges, odometry, dropout and stop in simulation
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source install/setup.bash
+          bash ../scripts/test_harmonic.sh
