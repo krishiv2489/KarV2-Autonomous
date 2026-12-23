@@ -29,7 +29,6 @@ typedef struct {
     uint16_t watchdog_ms;
     uint16_t reversal_deadtime_ms;
     uint32_t stall_timeout_ms;
-    uint16_t stall_min_delta_counts;
 } Kv2Config;
 
 typedef struct {
@@ -48,7 +47,7 @@ typedef struct {
     int16_t max_duty_pct;
     uint16_t watchdog_ms;
     uint16_t reversal_deadtime_ms;
-    uint16_t stall_min_delta_counts;
+    uint16_t reserved_v1; /* Preserve v1 offsets and CRC coverage. */
     float max_rpm;
     uint32_t stall_timeout_ms;
     uint32_t crc32;

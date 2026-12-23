@@ -17,7 +17,6 @@ float32 max_rpm
 uint16 watchdog_ms
 uint16 reversal_deadtime_ms
 uint32 stall_timeout_ms
-uint16 stall_min_delta_counts
 ---
 uint8 REJECT_NONE = 0
 uint8 REJECT_MOTION_ACTIVE = 1
@@ -43,4 +42,3 @@ float32 max_rpm
 uint16 watchdog_ms
 uint16 reversal_deadtime_ms
 uint32 stall_timeout_ms
-uint16 stall_min_delta_counts

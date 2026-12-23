@@ -2,7 +2,8 @@ uint8 TEST_MODE_DUTY = 1
 uint8 TEST_MODE_RPM = 2
 
 uint32 request_id
-uint32 session_id
+uint32 session_id  # fresh nonzero token for each finite test
+uint32 keepalive_seq  # zero starts, increasing nonzero refreshes only
 uint8 wheel_mask
 uint8 mode
 int16 duty_pct

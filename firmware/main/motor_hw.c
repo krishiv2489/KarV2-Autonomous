@@ -142,10 +142,9 @@ bool kv2_motor_hw_apply(const int16_t applied_duty_pct[KV2_WHEEL_COUNT],
 
     for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
         int req = (int)applied_duty_pct[i];
-        if (req > 100) {
-            req = 100;
-        } else if (req < -100) {
-            req = -100;
+        if (abs(req) > KV2_HARD_MAX_DUTY_PCT) {
+            (void)kv2_motor_hw_force_zero();
+            return false;
         }
         const int directed = (motor_invert[i] != 0u) ? -req : req;
         directed_vals[i] = directed;
