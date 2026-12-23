@@ -13,7 +13,7 @@ import pytest
 import rclpy
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.executors import MultiThreadedExecutor, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu, JointState, LaserScan
@@ -55,14 +55,18 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
     arm_cli = observer.create_client(SupervisorArm, "/karv2/supervisor/arm")
     stop_cli = observer.create_client(Trigger, "/karv2/supervisor/stop")
 
-    executor = MultiThreadedExecutor(num_threads=4)
-    for n in (base, observer):
-        executor.add_node(n)
-
+    # A synchronous supervisor callback waits for an MCU response. Keep
+    # observer service replies off the supervisor's reentrant worker queue.
+    executor = MultiThreadedExecutor(num_threads=2)
+    executor.add_node(base)
+    observer_executor = SingleThreadedExecutor()
+    observer_executor.add_node(observer)
+    observer_thread = threading.Thread(target=observer_executor.spin, daemon=True)
     spin_thread = threading.Thread(target=executor.spin, daemon=True)
     # Keep the scan and encoder timers independent of supervisor service
     # callbacks. The child inherits this test's localhost-only domain.
     sim = subprocess.Popen([sys.executable, "-c", "from karv2_base.sim_mcu_node import main; main()"])
+    observer_thread.start()
     spin_thread.start()
 
     try:
@@ -198,6 +202,8 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         except subprocess.TimeoutExpired:
             sim.kill()
             sim.wait()
+        observer_executor.shutdown()
+        observer_thread.join(timeout=2.0)
         executor.shutdown()
         spin_thread.join(timeout=2.0)
         for n in (observer, base):
