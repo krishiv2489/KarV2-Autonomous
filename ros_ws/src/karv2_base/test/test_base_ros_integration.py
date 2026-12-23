@@ -254,3 +254,50 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
             n.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
+
+
+def test_isolated_optional_range_topics():
+    if os.environ.get("ROS_DOMAIN_ID") != "94" or os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") != "LOCALHOST":
+        pytest.skip("Requires the isolated localhost simulation domain")
+    from karv2_base.range_node import RangeNode
+    from karv2_interfaces.msg import RangeSample
+    from sensor_msgs.msg import Range
+
+    rclpy.init()
+    node = RangeNode()
+    try:
+        assert not node.outputs
+        node.destroy_node()
+        node = RangeNode(parameter_overrides=[
+            rclpy.parameter.Parameter(name, value=True) for name in ("sonar", "tof")])
+        raw = node.create_publisher(RangeSample, "/karv2/mcu/range", qos_profile_sensor_data)
+        names = ("sonar_a", "sonar_b", "tof")
+        received = [[], [], []]
+        for name, data in zip(names, received):
+            node.create_subscription(Range, "/karv2/range/" + name, data.append,
+                                     qos_profile_sensor_data)
+        deadline = time.monotonic() + 8
+        for mm in (450, 0):
+            for data in received:
+                data.clear()
+            while not all(received) and time.monotonic() < deadline:
+                for sensor in range(3):
+                    raw.publish(RangeSample(boot_id=1, mcu_stamp_us=time.monotonic_ns() // 1000,
+                                            sensor=sensor, distance_mm=mm))
+                end = time.monotonic() + 0.1
+                while time.monotonic() < end:
+                    rclpy.spin_once(node, timeout_sec=0.01)
+            assert all(received)
+            for index, data in enumerate(received):
+                sample = data[-1]
+                assert sample.header.frame_id == names[index] + "_link"
+                assert sample.header.stamp.sec > 0
+                assert sample.radiation_type == (Range.INFRARED if index == 2 else Range.ULTRASOUND)
+                assert sample.field_of_view == pytest.approx(math.radians(25 if index == 2 else 15))
+                if mm:
+                    assert sample.range == pytest.approx(0.45)
+                else:
+                    assert math.isnan(sample.range)
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
