@@ -1,0 +1,58 @@
+#planner,.planning main,.planning #eng,.planning #settings{display:none}
+.planning #planner{display:block;padding:0 2vw 20px;max-width:2000px;margin:auto}
+.mhead,.mtools,.mcontrol,.metrics,#toolbox,.mlegend,#mtabs,.mrow,#preferences label,.mform label,.mform .line,.mlib{display:flex;align-items:center;gap:10px}
+.mhead,.mcontrol,.mform label{justify-content:space-between}
+.mhead{padding:19px 0 16px}.mhead small{font-size:12px;letter-spacing:2px;color:var(--teal)}
+.mhead input{display:block;font:600 clamp(22px,2.1vw,34px) system-ui;color:white;background:none;border:none;letter-spacing:-.9px;width:24ch;max-width:47vw;padding:0}
+.mtools button,#toolbox button,.mform button,.mlib button{border:1px solid #324250;background:#15212d;color:#d2dce7;padding:9px 13px}
+.mtools button:hover,#toolbox button:hover,.mform button:hover,.mlib button:hover{background:#253748}
+#planner .bright,.mform .bright{background:#60efd1;border-color:#60efd1;color:#09251e;font-weight:650}
+#planner button:disabled{opacity:.4;cursor:default}
+.mgrid{display:grid;grid-template-columns:minmax(0,1fr) clamp(330px,27vw,460px);grid-template-rows:minmax(460px,1fr) auto;gap:14px;height:calc(100dvh - 190px);min-height:567px}
+.mmap,.mplan{display:flex;flex-direction:column}
+#toolbox{gap:4px;padding:10px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+#toolbox button{padding:8px 10px;border-color:transparent;background:transparent;gap:6px}
+#toolbox button.active,#toolbox button:hover{color:var(--teal);background:#173435;border-color:#23514e}
+#toolbox #revert{margin-left:auto;color:#b2c4d6}
+.fieldmap{position:relative;flex:1;min-height:0;background:#0f1b28}
+#floor{width:100%;height:100%;position:absolute;inset:0;touch-action:none}
+.mzoom{position:absolute;right:12px;top:12px;background:#101923ec;border:1px solid #364654;border-radius:8px;padding:2px}
+#mhint{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);font-size:13px;background:#0c151fee;color:#cfdeec;padding:7px 13px;border-radius:7px;border:1px solid #314456;text-align:center;width:max-content;max-width:94%;pointer-events:none}
+#mhint.bad{color:#ffae99;border-color:#994f49;background:#301d1d}
+.mlegend{gap:20px;padding:14px 18px;color:#afbdcc;font-size:13px;flex-wrap:wrap;border-top:1px solid var(--line)}
+.mlegend span:before{content:"";display:inline-block;vertical-align:middle;width:10px;height:10px;margin-right:7px;border-radius:2px;background:#f7b259}
+.mlegend span:first-child:before{background:var(--teal);height:3px;width:18px}
+.mlegend span:nth-child(3):before{background:#f1747f}.mlegend span:nth-child(4):before{background:#71acff}
+#ruler{margin-left:auto;font:12px monospace;text-align:center;border-bottom:2px solid #99aec1;padding-bottom:3px}
+.mcontrol{grid-column:1/-1;padding:17px 20px;gap:12px;flex-wrap:wrap}
+.metrics{gap:clamp(20px,4vw,80px)}.metrics b{display:block;font:18px monospace;margin-top:4px;color:#e2ebf5}
+.metrics small{font-size:13px}.metrics b#runState{color:var(--teal);font:600 16px system-ui}
+#startPlan{min-width:132px}#mtabs{padding:0 14px;gap:10px;border-bottom:1px solid var(--line)}
+#mtabs button{padding:18px 9px;border-radius:0;border-bottom:2px solid transparent}
+#mtabs button.active{color:var(--teal);border-color:var(--teal)}
+#mrows{overflow:auto;flex:1;padding:10px 12px;scrollbar-width:thin}
+.mrow{position:relative;gap:12px;padding:12px 9px;width:100%;border:1px solid transparent;text-align:left;justify-content:start;color:#e2eaf2;min-height:62px}
+.mrow.next{background:#142f31;border-color:#285753}
+.mrow span{min-width:0;overflow-wrap:anywhere}.mrow small{display:block;margin-top:4px;font-size:13px;color:#99abbe}
+.mrow>i{margin-left:auto;font:12px monospace;color:#9eaec3}
+.mrow>b{display:grid;place-items:center;border:1px solid currentColor;border-radius:50%;width:30px;height:30px;flex-shrink:0;color:var(--teal);background:#0f2429;font:14px monospace}
+.mrow svg{width:16px;height:16px}.mrow:after{position:absolute;content:"";height:calc(100% - 34px);width:1px;border-left:1px dashed #425767;left:23px;top:calc(50% + 17px);pointer-events:none}
+.mrow:last-child:after,.mrow.zone:after{display:none}
+#preferences{border-top:1px solid var(--line);padding:14px 18px;display:grid;gap:13px;font-size:14px;color:#c3cfde}
+#preferences input[type=number],.mform input,.mform select{padding:8px 10px;background:#0b141e;color:#e9f6ff;border:1px solid #384a5c;border-radius:6px;font:14px system-ui;max-width:58%;width:190px}
+#preferences input[type=number]{margin-left:auto;width:84px;font:15px monospace}
+#preferences input[type=checkbox]{width:16px;height:16px;margin:0}
+.mform{display:grid;gap:12px}.mform p,.mlog{font-size:14px;color:#adbed1;margin:4px 0}
+.mform .line,.mlib{flex-wrap:wrap}.mform .line{justify-content:end}
+.mform .remove{color:#ff9a95;margin-right:auto}.mform select{appearance:none}
+.mlib,.mlog{padding:12px 0;border-bottom:1px solid var(--line)}.mlib span{flex:1;overflow-wrap:anywhere;min-width:100px}.mlib small{display:block}.mlog code{color:#68eed2;margin-right:10px}
+#planner .madd{width:100%;margin:8px 0;padding:10px;border:1px dashed #3e586a;color:var(--teal)}
+#editError{color:#ffaf94}.fromMission .camera,.fromMission #incident{display:none}.fromMission .stack{grid-template-rows:1fr}
+@media(max-width:1370px){header .brand{display:none}header nav{gap:4px;margin-left:3vw}}
+@media(max-width:1100px){#toolbox button{padding:6px;font-size:13px}.mlegend{gap:9px}header nav button{padding:0 7px}header nav{margin-left:1vw}.metrics{gap:18px}.mtools{gap:6px}.mtools button{padding:8px 9px}}
+@media(max-width:960px){.mgrid{height:auto;display:flex;flex-direction:column}.mmap{height:clamp(425px,76vw,680px)}.mcontrol{order:1}.mplan{order:2;max-height:550px}.mhead{flex-wrap:wrap}.mhead input{max-width:80vw}.metrics,.mcontrol .mtools{justify-content:space-between;width:100%;flex-wrap:wrap}header nav button{font-size:0;gap:0}header nav{margin:auto}.mcontrol{padding:12px}.mlegend{padding:10px 8px}.metrics b{font-size:15px}#ruler{display:none}}
+@media(max-width:550px){.mhead{padding:12px 2px}.mhead .mtools{width:100%}.mhead .mtools button{flex:auto}#toolbox{padding:5px;gap:3px}#toolbox button{font-size:12px;padding:5px;gap:3px}.mlegend{font-size:12px;justify-content:space-between;gap:3px}.mlegend span:before{margin-right:4px}.mzoom{right:4px;top:4px;display:flex}.mzoom button{padding:6px}.metrics{gap:6px}.metrics b,.metrics b#runState{font-size:13px}.metrics small{font-size:12px}#startPlan{min-width:0}.mtools button{font-size:13px}.mcontrol .mtools button{padding:8px 6px;gap:4px}.mform .line{gap:6px}.mform button{padding:7px}header nav button{padding:0 5px}header strong svg{display:none}}
+@media(max-width:380px){header nav button{padding:0 4px}#planner .mtools svg{display:none}}
+header aside a.badge{white-space:nowrap;text-decoration:none}
+@media(max-width:1150px){header{gap:1%}header aside{gap:5px}header nav button{padding:0 7px}}
+@media(max-width:650px){header aside a.badge{display:none}}
