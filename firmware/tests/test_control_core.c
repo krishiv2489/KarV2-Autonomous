@@ -1228,8 +1228,44 @@ static void test_config_write_allowlist(void)
     }
 }
 
+static void test_stop_sequences_and_fault_combinations(void)
+{
+    Kv2Config cfg;
+    kv2_config_defaults(&cfg);
+    /* Every sequence of eight events, four possibilities per event. */
+    for (unsigned sequence = 0; sequence < 65536u; ++sequence) {
+        Kv2ControlCore core;
+        kv2_control_init(&core, &cfg, true);
+        kv2_control_stop(&core, true, 1);
+        for (unsigned i = 0; i < 8; ++i) {
+            switch ((sequence >> (2u * i)) & 3u) {
+            case 0: kv2_control_stop(&core, false, 2 + i); break;
+            case 1: kv2_control_stop(&core, true, 2 + i); break;
+            case 2: kv2_control_on_agent_lost(&core, 2 + i); break;
+            case 3: kv2_control_apply_config(&core, &cfg); break;
+            }
+            assert(core.state == KV2_STATE_STOP_LATCHED);
+            assert(core.session_id == 0 && kv2_control_all_zero_applied(&core));
+        }
+    }
+    const uint32_t persistent = KV2_FAULT_PWM_INIT | KV2_FAULT_PWM_WRITE |
+                                KV2_FAULT_IMU_HW | KV2_FAULT_ENCODER_HW;
+    for (uint32_t mask = 1; mask < (KV2_FAULT_CONFIG_INVALID << 1); ++mask) {
+        Kv2ControlCore core;
+        kv2_control_init(&core, &cfg, true);
+        kv2_control_latch_fault(&core, mask, 1);
+        kv2_control_stop(&core, false, 2);
+        assert(core.state == KV2_STATE_FAULT);
+        bool cleared = kv2_control_clear_latch_and_fault(&core, 3);
+        assert(cleared == ((mask & persistent) == 0));
+        assert(core.state == (cleared ? KV2_STATE_DISARMED : KV2_STATE_FAULT));
+        assert(core.fault_flags == (cleared ? 0 : mask));
+    }
+}
+
 int main(void)
 {
+    test_stop_sequences_and_fault_combinations();
     test_config_write_allowlist();
     test_stop_survives_disarm_and_disconnect();
     test_lease_never_extends_a_short_request();

@@ -68,7 +68,7 @@ static bool setup_sonar(void)
                                .intr_type = GPIO_INTR_ANYEDGE};
         rmt_tx_channel_config_t out = {.gpio_num = trig[i], .clk_src = RMT_CLK_SRC_DEFAULT,
             .resolution_hz = 1000000, .mem_block_symbols = 64, .trans_queue_depth = 1};
-        rmt_copy_encoder_config_t copy = {0};
+        rmt_copy_encoder_config_t copy = {};  /* No fields in ESP-IDF 5.5.7. */
         if (gpio_config(&input) != ESP_OK ||
             gpio_isr_handler_add(echo[i], edge, (void *)(uintptr_t)i) != ESP_OK ||
             rmt_new_tx_channel(&out, &tx[i]) != ESP_OK ||
