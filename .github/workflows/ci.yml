@@ -99,6 +99,16 @@ jobs:
         run: |
           source /opt/ros/jazzy/setup.bash
           colcon build --parallel-workers 2 --event-handlers console_direct+
+      - name: Exercise read-only Mission Control on isolated ROS topics
+        env:
+          ROS_DOMAIN_ID: '93'
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source ros_ws/install/setup.bash
+          cd apps/mission-control
+          export PYTHONPATH="$PWD:${PYTHONPATH:-}"
+          python3 -m unittest discover -s tests -v
+          python3 tests/jazzy_graph.py
       - name: Run colcon tests with the simulated drive case reserved for its own domain
         working-directory: ros_ws
         run: |
