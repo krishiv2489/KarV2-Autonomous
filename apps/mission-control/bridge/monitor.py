@@ -162,8 +162,13 @@ def project(key, m):
     if key == 'imu':
         if not m.valid:
             raise ValueError('IMU invalid')
+        temperature = m.temperature_c
+        # Gazebo supplies kinematics only. Preserve an unavailable thermometer as JSON null.
+        if (math.isnan(temperature) and getattr(m, 'imu_identity', None) == 0
+                and getattr(m, 'publish_stamp_us', None) == 0):
+            temperature = None
         return dict(accel=list(map(float, m.accel_m_s2)), gyro=list(map(float, m.gyro_rad_s)),
-                    temperature=m.temperature_c, **fields(m, 'accel_raw gyro_raw temp_raw sample_seq imu_identity'),
+                    temperature=temperature, **fields(m, 'accel_raw gyro_raw temp_raw sample_seq imu_identity'),
                     sample_to_publish_ms=(m.publish_stamp_us-m.mcu_stamp_us)/1000
                     if getattr(m,'publish_stamp_us',0) and m.publish_stamp_us >= m.mcu_stamp_us else None)
     if key in ('odom','filtered'):
@@ -216,6 +221,7 @@ class Cache:
         self.next_frame = 0
         self.receipts = {}
         self.boot = None
+        self.source_boot = {}
 
     def receive(self, key, msg):
         received = self.clock()
@@ -233,9 +239,20 @@ class Cache:
                 if self.boot is not None:
                     self.values.clear()
                     self.receipts.clear()
+                # A sensor can arrive before the first status. Never attribute
+                # an earlier controller's readings to the newly identified MCU.
+                for sensor, boot in self.source_boot.items():
+                    if boot != value['boot']:
+                        self.values.pop(sensor, None)
+                        self.receipts.pop(sensor, None)
+                self.source_boot.clear()
                 self.boot = value['boot']
-            if key in ('wheels','imu','raw_range') and self.boot is not None and str(getattr(msg, 'boot_id', None)) != self.boot:
-                value = None
+            if key in ('wheels', 'imu', 'raw_range'):
+                boot = str(getattr(msg, 'boot_id', None))
+                if self.boot is None:
+                    self.source_boot[key] = boot
+                elif boot != self.boot:
+                    value = None
             stamps = self.receipts.setdefault(key, deque(maxlen=200))
             if stamps and received-stamps[-1] > 2:
                 stamps.clear()
@@ -338,7 +355,10 @@ def subscribe(node, cache, camera=False):
     from tf2_msgs.msg import TFMessage
     from karv2_interfaces.msg import (WheelState, McuStatus, SupervisorStatus, MissionStatus,
                                       ImuRaw, WheelCommand, RangeSample)
-    types = locals().copy()
+    types = {cls.__name__: cls for cls in (
+        Odometry, OccupancyGrid, LaserScan, Image, Range, JointState, Imu, DiagnosticArray,
+        Twist, PoseWithCovarianceStamped, Bool, SpeedLimit, TFMessage, WheelState, McuStatus,
+        SupervisorStatus, MissionStatus, ImuRaw, WheelCommand, RangeSample)}
     for key, (topic, name) in TOPICS.items():
         if key == 'camera' and not camera:
             continue
