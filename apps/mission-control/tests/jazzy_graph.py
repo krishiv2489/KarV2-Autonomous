@@ -5,7 +5,7 @@ import time
 from urllib.request import urlopen
 from threading import Thread
 
-from bridge.monitor import Cache, handler, subscribe, ThreadingHTTPServer, TOPICS
+from bridge.monitor import Cache, inspect_graph, handler, subscribe, ThreadingHTTPServer, TOPICS
 
 
 def main():
@@ -52,6 +52,7 @@ def main():
             assert rows['supervisor']['data']['inhibit']=='UNKNOWN'
             assert rows['mcu']['data']['identity']=='0x70'
             assert rows['demand']['state']=='waiting'
+            assert inspect_graph(node) == 'blocked', 'Test publisher must never qualify as hardware'
             print('PASS Jazzy typed ROS observations through HTTP', len(rows), 'subscriptions')
         finally:
             server.shutdown()

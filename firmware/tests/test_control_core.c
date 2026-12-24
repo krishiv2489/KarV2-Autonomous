@@ -1180,8 +1180,95 @@ static void test_optional_range_boundaries(void)
     assert(!kv2_tof_mm(0, 350) && !kv2_tof_mm(11 << 3, 8190));
 }
 
+static void test_stop_survives_disarm_and_disconnect(void)
+{
+    Kv2Config cfg;
+    make_calibrated_cfg(&cfg);
+    Kv2ControlCore core;
+    kv2_control_init(&core, &cfg, true);
+    kv2_control_stop(&core, true, 1);
+    kv2_control_stop(&core, false, 2);
+    assert(core.state == KV2_STATE_STOP_LATCHED);
+    kv2_control_on_agent_lost(&core, 3);
+    assert(core.state == KV2_STATE_STOP_LATCHED);
+    assert(kv2_control_clear_latch_and_fault(&core, 4));
+    assert(core.state == KV2_STATE_DISARMED);
+    kv2_control_latch_fault(&core, KV2_FAULT_IMU_HW, 5);
+    assert(!kv2_control_clear_latch_and_fault(&core, 6));
+    assert(core.state == KV2_STATE_FAULT && core.fault_flags == KV2_FAULT_IMU_HW);
+}
+
+static void test_lease_never_extends_a_short_request(void)
+{
+    Kv2Config cfg;
+    make_calibrated_cfg(&cfg);
+    for (int rpm = 0; rpm < 2; ++rpm) {
+        Kv2ControlCore core;
+        kv2_control_init(&core, &cfg, true);
+        const int16_t duty[4] = {0};
+        const float targets[4] = {0};
+        const int owner = rpm ? KV2_OWNER_AUTONOMY : KV2_OWNER_MANUAL_BENCH;
+        const int mode = rpm ? KV2_CMD_VELOCITY_RPM : KV2_CMD_BENCH_DUTY;
+        assert(kv2_control_arm(&core, rpm ? KV2_ARM_AUTONOMY_RPM : KV2_ARM_BENCH_DUTY,
+                               owner, 11, cfg.revision, 35, 12, 1) == KV2_ARM_REJECT_NONE);
+        for (int lease = 0; lease < 50; ++lease) {
+            assert(!kv2_control_accept_command(&core, 11, 1, lease, mode, owner, duty, targets, 2));
+            assert(core.last_cmd_ms == 1 && core.last_seq == 0);
+        }
+        assert(kv2_control_accept_command(&core, 11, 1, 50, mode, owner, duty, targets, 3));
+        assert(core.effective_lease_ms == 50);
+        assert(!kv2_control_accept_command(&core, 11, 2, 300, mode, owner, duty, targets, 53));
+    }
+}
+
+static void test_config_write_allowlist(void)
+{
+    for (int op = 0; op <= UINT8_MAX; ++op) {
+        assert(kv2_config_is_write((uint8_t)op) == (op >= 1 && op <= 3));
+    }
+}
+
+static void test_stop_sequences_and_fault_combinations(void)
+{
+    Kv2Config cfg;
+    kv2_config_defaults(&cfg);
+    /* Every sequence of eight events, four possibilities per event. */
+    for (unsigned sequence = 0; sequence < 65536u; ++sequence) {
+        Kv2ControlCore core;
+        kv2_control_init(&core, &cfg, true);
+        kv2_control_stop(&core, true, 1);
+        for (unsigned i = 0; i < 8; ++i) {
+            switch ((sequence >> (2u * i)) & 3u) {
+            case 0: kv2_control_stop(&core, false, 2 + i); break;
+            case 1: kv2_control_stop(&core, true, 2 + i); break;
+            case 2: kv2_control_on_agent_lost(&core, 2 + i); break;
+            case 3: kv2_control_apply_config(&core, &cfg); break;
+            }
+            assert(core.state == KV2_STATE_STOP_LATCHED);
+            assert(core.session_id == 0 && kv2_control_all_zero_applied(&core));
+        }
+    }
+    const uint32_t persistent = KV2_FAULT_PWM_INIT | KV2_FAULT_PWM_WRITE |
+                                KV2_FAULT_IMU_HW | KV2_FAULT_ENCODER_HW;
+    for (uint32_t mask = 1; mask < (KV2_FAULT_CONFIG_INVALID << 1); ++mask) {
+        Kv2ControlCore core;
+        kv2_control_init(&core, &cfg, true);
+        kv2_control_latch_fault(&core, mask, 1);
+        kv2_control_stop(&core, false, 2);
+        assert(core.state == KV2_STATE_FAULT);
+        bool cleared = kv2_control_clear_latch_and_fault(&core, 3);
+        assert(cleared == ((mask & persistent) == 0));
+        assert(core.state == (cleared ? KV2_STATE_DISARMED : KV2_STATE_FAULT));
+        assert(core.fault_flags == (cleared ? 0 : mask));
+    }
+}
+
 int main(void)
 {
+    test_stop_sequences_and_fault_combinations();
+    test_config_write_allowlist();
+    test_stop_survives_disarm_and_disconnect();
+    test_lease_never_extends_a_short_request();
     test_config_crc_and_bounds();
     test_rpm_estimator_sparse_and_reset();
     test_wheel_polarity_once();

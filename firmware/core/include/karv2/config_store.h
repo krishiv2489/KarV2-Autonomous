@@ -55,6 +55,12 @@ typedef struct {
 
 bool kv2_ground_profile_matches(const Kv2Config *cfg);
 void kv2_config_defaults(Kv2Config *cfg);
+/* Wire values checked against generated McuConfig constants in main.c. */
+static inline bool kv2_config_is_write(uint8_t operation)
+{
+    return operation == 1u || operation == 2u || operation == 3u;
+}
+
 bool kv2_config_validate(const Kv2Config *cfg);
 bool kv2_config_all_ppr_calibrated(const Kv2Config *cfg);
 uint32_t kv2_crc32(const void *data, size_t len);

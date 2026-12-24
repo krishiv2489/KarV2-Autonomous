@@ -1,4 +1,4 @@
-const inspect=require('../dist/odom.js'),assert=require('node:assert/strict')
+const inspect=require('./legacy/odom.js'),assert=require('node:assert/strict')
 const data=JSON.parse(require('node:fs').readFileSync(0,'utf8'))
 assert.equal(inspect(data).distance,.1)
 assert.equal(data.rows[1][0],1)

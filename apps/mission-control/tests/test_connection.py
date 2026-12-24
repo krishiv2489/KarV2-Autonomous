@@ -81,7 +81,10 @@ class Connection(TestCase):
             imu_address=104
         m = Status()
         c = Cache()
+        c.receive('raw_range',Msg(sensor=0,distance_mm=500,mcu_stamp_us=1,boot_id=99))
+        self.assertEqual(c.snapshot()['raw_range']['state'],'recent')
         c.receive('mcu',m)
+        self.assertEqual(c.snapshot()['raw_range']['state'],'waiting')
         self.assertEqual(c.snapshot()['mcu']['data']['fault_names'],['STALL_RL','UNKNOWN 0x1000'])
         c.receive('stop',Msg(data=False))
         m.boot_id=2

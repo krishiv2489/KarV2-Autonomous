@@ -1,8 +1,12 @@
+"""Ship only the rover monitor, its read-only Pi bridge and setup guide."""
 from pathlib import Path
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZIP_DEFLATED, ZipFile
 
-with ZipFile('dist/KarV2-integration.zip','w',ZIP_DEFLATED) as out:
-    for pattern in ['dist/*.js','dist/*.html','dist/*.css','dist/concept.png',
-                    'bridge/*.py','tests/*.cjs','tests/*.py','tests/*.sh','README.md','package_kit.py']:
-        for path in sorted(Path('.').glob(pattern)):
-            out.write(path,'apps/mission-control/'+str(path))
+ROOT = Path(__file__).resolve().parent
+ASSETS = ('index.html', 'monitor.html', 'monitor.css', 'monitor.js', 'instruments.js', 'geometry.js')
+FILES = ['README.md', 'bridge/monitor.py', 'package_kit.py'] + ['dist/' + name for name in ASSETS]
+
+if __name__ == '__main__':
+    with ZipFile(ROOT / 'dist/KarV2-integration.zip', 'w', ZIP_DEFLATED) as out:
+        for name in FILES:
+            out.write(ROOT / name, 'apps/mission-control/' + name)

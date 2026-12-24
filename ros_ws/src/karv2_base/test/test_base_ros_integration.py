@@ -23,7 +23,7 @@ from std_srvs.srv import Trigger
 
 from karv2_base.base_supervisor_node import KarV2BaseSupervisorNode
 from karv2_interfaces.msg import SupervisorStatus, WheelCommand, WheelState
-from karv2_interfaces.srv import McuArm, SupervisorArm
+from karv2_interfaces.srv import McuArm, McuConfig, SupervisorArm
 
 
 def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
@@ -95,6 +95,22 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
 
         assert arm_cli.wait_for_service(timeout_sec=2.0)
         assert sim_arm_cli.wait_for_service(timeout_sec=2.0)
+        cfg_cli = observer.create_client(McuConfig, "/karv2/mcu/config")
+        assert cfg_cli.wait_for_service(timeout_sec=2.0)
+        profile = base._profile
+        for op, gain in [(255, 0.35), (McuConfig.Request.OP_STAGE_RAM, 11.0)]:
+            bad_cfg = cfg_cli.call_async(McuConfig.Request(
+                operation=op, expected_config_rev=base._synced_config_rev,
+                encoder_ppr=list(profile.encoder_ppr), motor_invert=list(profile.motor_invert),
+                pid_kp=[gain] * 4, max_duty_pct=profile.max_duty_pct, max_rpm=profile.max_rpm,
+                watchdog_ms=profile.watchdog_ms, reversal_deadtime_ms=profile.reversal_deadtime_ms,
+                stall_timeout_ms=profile.stall_timeout_ms))
+            deadline = time.monotonic() + 2
+            while not bad_cfg.done() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert bad_cfg.done() and not bad_cfg.result().accepted
+            assert bad_cfg.result().reject_reason == McuConfig.Response.REJECT_INVALID_RANGE
+            assert bad_cfg.result().config_rev == base._synced_config_rev
         # Test each boundary independently on the isolated graph. A locally
         # rejected supervisor request must not consume a session identifier.
         seed = base._next_session_seed
@@ -141,6 +157,14 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
             assert direct.result().reject_reason == McuArm.Response.REJECT_INVALID_LIMITS
             assert direct.result().state == WheelState.STATE_DISARMED
             assert direct.result().active_session_id == 0
+        for session, owner, mode in [(0, 2, 2), (123, 0, 2), (123, 2, 99)]:
+            bad = sim_arm_cli.call_async(McuArm.Request(
+                mode=mode, owner_id=owner, expected_config_rev=base._synced_config_rev, session_id=session))
+            deadline = time.monotonic() + 2
+            while not bad.done() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert bad.done() and not bad.result().accepted
+            assert bad.result().reject_reason == McuArm.Response.REJECT_INVALID_LIMITS
         arm_req = SupervisorArm.Request(
             action=SupervisorArm.Request.ACTION_ARM_AUTONOMY_RPM,
             owner_id=WheelCommand.OWNER_AUTONOMY,
@@ -240,6 +264,14 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         assert sup_msgs[-1].armed is False
         assert sup_msgs[-1].mcu_state == WheelState.STATE_STOP_LATCHED
         assert math.isclose(sup_msgs[-1].actual_vx_mps, 0.0, abs_tol=0.03)
+        disarm = arm_cli.call_async(SupervisorArm.Request(action=SupervisorArm.Request.ACTION_DISARM))
+        deadline = time.monotonic() + 2
+        while not disarm.done() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert disarm.done() and disarm.result().mcu_state == WheelState.STATE_STOP_LATCHED
+        from karv2_base.base_supervisor_node import arm_rejection_gate
+        assert arm_rejection_gate(McuArm.Response.REJECT_STOP_LATCHED) == SupervisorStatus.GATE_REASON_STOP_LATCHED
+        assert arm_rejection_gate(McuArm.Response.REJECT_INVALID_LIMITS) == SupervisorStatus.GATE_REASON_INVALID_LIMITS
     finally:
         finished.set()
         spin_thread.join(timeout=2.0)

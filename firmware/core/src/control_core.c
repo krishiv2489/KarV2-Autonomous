@@ -312,7 +312,7 @@ void kv2_control_stop(Kv2ControlCore *core, bool latch_stop, uint64_t now_ms)
     force_zero_applied(core, now_ms);
     if (core->fault_flags != 0u || core->state == KV2_STATE_FAULT) {
         core->state = KV2_STATE_FAULT;
-    } else if (latch_stop) {
+    } else if (latch_stop || core->state == KV2_STATE_STOP_LATCHED) {
         core->state = KV2_STATE_STOP_LATCHED;
     } else {
         core->state = KV2_STATE_DISARMED;
@@ -329,12 +329,13 @@ bool kv2_control_clear_latch_and_fault(Kv2ControlCore *core, uint64_t now_ms)
         return false;
     }
     /* Non-recoverable hardware init/write failures stay latched until reboot. */
-    if ((core->fault_flags & (KV2_FAULT_PWM_INIT | KV2_FAULT_PWM_WRITE | KV2_FAULT_ENCODER_HW)) != 0u) {
+    const uint32_t recoverable = KV2_FAULT_WATCHDOG | KV2_FAULT_STALL_FL | KV2_FAULT_STALL_FR |
+                                 KV2_FAULT_STALL_RL | KV2_FAULT_STALL_RR | KV2_FAULT_INHIBIT_TRIP |
+                                 KV2_FAULT_CONFIG_INVALID;
+    if ((core->fault_flags & ~recoverable) != 0u) {
         return false;
     }
-    core->fault_flags &= ~(KV2_FAULT_WATCHDOG | KV2_FAULT_STALL_FL | KV2_FAULT_STALL_FR |
-                           KV2_FAULT_STALL_RL | KV2_FAULT_STALL_RR | KV2_FAULT_INHIBIT_TRIP |
-                           KV2_FAULT_CONFIG_INVALID);
+    core->fault_flags &= ~recoverable;
     if (core->state == KV2_STATE_STOP_LATCHED || core->state == KV2_STATE_FAULT) {
         core->state = KV2_STATE_DISARMED;
     }
@@ -465,6 +466,12 @@ bool kv2_control_accept_command(
         return true;
     }
 
+    /* Never turn a malformed, shorter lease into a full watchdog period. */
+    if (lease_ms < KV2_HARD_MIN_WATCHDOG_MS) {
+        return false;
+    }
+    const uint16_t clamped_lease = lease_ms < core->config.watchdog_ms
+                                       ? lease_ms : core->config.watchdog_ms;
     /* A late packet between motor ticks cannot revive an expired lease. */
     if (now_ms < core->last_cmd_ms || now_ms - core->last_cmd_ms >= core->effective_lease_ms) {
         return false;
@@ -481,13 +488,6 @@ bool kv2_control_accept_command(
         }
         core->last_seq = seq;
         core->last_cmd_ms = now_ms;
-        uint16_t clamped_lease = lease_ms;
-        if (clamped_lease < KV2_HARD_MIN_WATCHDOG_MS) {
-            clamped_lease = core->config.watchdog_ms;
-        }
-        if (clamped_lease > core->config.watchdog_ms) {
-            clamped_lease = core->config.watchdog_ms;
-        }
         core->effective_lease_ms = clamped_lease;
         for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
             core->requested_duty_pct[i] = duty_pct[i];
@@ -510,13 +510,6 @@ bool kv2_control_accept_command(
         }
         core->last_seq = seq;
         core->last_cmd_ms = now_ms;
-        uint16_t clamped_lease = lease_ms;
-        if (clamped_lease < KV2_HARD_MIN_WATCHDOG_MS) {
-            clamped_lease = core->config.watchdog_ms;
-        }
-        if (clamped_lease > core->config.watchdog_ms) {
-            clamped_lease = core->config.watchdog_ms;
-        }
         core->effective_lease_ms = clamped_lease;
         for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
             core->target_rpm[i] = target_rpm[i];
@@ -812,7 +805,7 @@ void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_
             } else if (core->last_nonzero_sign[i] != 0 &&
                        desired_sign != core->last_nonzero_sign[i] &&
                        (core->applied_duty_pct[i] != 0 ||
-                        (now_ms - core->zero_since_ms[i]) < core->config.reversal_deadtime_ms)) {
+                        elapsed_ms_saturated(now_ms, core->zero_since_ms[i]) < core->config.reversal_deadtime_ms)) {
                 /* Wait in zero/coast deadtime before energizing reverse direction. */
                 kv2_pid_reset(&core->pids[i]);
                 core->reversing_deadtime[i] = true;
@@ -859,7 +852,7 @@ void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_
             if (desired_sign != 0 && core->last_nonzero_sign[i] != 0 &&
                 desired_sign != core->last_nonzero_sign[i] &&
                 (core->applied_duty_pct[i] != 0 ||
-                 (now_ms - core->zero_since_ms[i]) < core->config.reversal_deadtime_ms)) {
+                 elapsed_ms_saturated(now_ms, core->zero_since_ms[i]) < core->config.reversal_deadtime_ms)) {
                 core->reversing_deadtime[i] = true;
                 desired = 0;
             } else {

@@ -53,6 +53,18 @@ from .kinematics import (
 )
 
 
+def arm_rejection_gate(reason):
+    # McuArm rejection IDs and SupervisorStatus gate IDs are different enums.
+    return {
+        McuArm.Response.REJECT_ALREADY_ARMED: SupervisorStatus.GATE_REASON_OWNER_MISMATCH,
+        McuArm.Response.REJECT_FAULT_ACTIVE: SupervisorStatus.GATE_REASON_MCU_FAULT,
+        McuArm.Response.REJECT_STOP_LATCHED: SupervisorStatus.GATE_REASON_STOP_LATCHED,
+        McuArm.Response.REJECT_INVALID_LIMITS: SupervisorStatus.GATE_REASON_INVALID_LIMITS,
+        McuArm.Response.REJECT_PPR_UNCALIBRATED: SupervisorStatus.GATE_REASON_CALIBRATION_INCOMPLETE,
+        McuArm.Response.REJECT_CONFIG_REV_MISMATCH: SupervisorStatus.GATE_REASON_CALIBRATION_INCOMPLETE,
+    }.get(reason, SupervisorStatus.GATE_REASON_MCU_NOT_READY)
+
+
 def _ns_to_stamp(stamp_ns: int) -> RosTime:
     msg = RosTime()
     msg.sec = int(stamp_ns // 1_000_000_000)
@@ -538,6 +550,14 @@ class KarV2BaseSupervisorNode(Node):
                 return res
 
             if req.action == SupervisorArm.Request.ACTION_CLEAR_LATCH_AND_FAULT:
+                with self._lock:
+                    self._stop_epoch += 1
+                    self._armed_by_supervisor = False
+                    self._autonomy_mode = False
+                    self._owner_id = WheelCommand.OWNER_NONE
+                    self._session_id = 0
+                    self._cmd_vx = self._cmd_wz = 0.0
+                    self._last_cmd_mono = None
                 s_req = McuStop.Request(request_id=self._next_req_id(), latch_stop=False, clear_latch_and_fault=True)
                 s_res = self._call_sync(self._mcu_stop_cli, s_req)
                 res.accepted = s_res is not None and bool(s_res.accepted)
@@ -618,13 +638,17 @@ class KarV2BaseSupervisorNode(Node):
             arm_res = self._call_sync(self._mcu_arm_cli, arm_req)
             if arm_res is None or not arm_res.accepted:
                 res.accepted = False
-                res.gate_reason = GATE_REASON_MCU_OFFLINE if arm_res is None else int(arm_res.reject_reason)
+                res.gate_reason = GATE_REASON_MCU_OFFLINE if arm_res is None else arm_rejection_gate(arm_res.reject_reason)
                 res.mcu_state = arm_res.state if arm_res else status.state
                 res.session_id = 0
                 return res
 
             with self._lock:
-                if self._stop_epoch != epoch_before:
+                if (self._stop_epoch != epoch_before or arm_res.boot_id != status.boot_id
+                        or self._last_status is None or self._last_status.boot_id != status.boot_id
+                        or arm_res.active_session_id != session_id or arm_res.owner_id != req.owner_id
+                        or arm_res.config_rev != status.config_rev or arm_res.request_id != arm_req.request_id
+                        or arm_res.state != WheelState.STATE_ARMED_IDLE):
                     self._armed_by_supervisor = False
                     self._session_id = 0
                     stop_raced = True

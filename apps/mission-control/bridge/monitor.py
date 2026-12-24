@@ -162,8 +162,13 @@ def project(key, m):
     if key == 'imu':
         if not m.valid:
             raise ValueError('IMU invalid')
+        temperature = m.temperature_c
+        # Gazebo supplies kinematics only. Preserve an unavailable thermometer as JSON null.
+        if (math.isnan(temperature) and getattr(m, 'imu_identity', None) == 0
+                and getattr(m, 'publish_stamp_us', None) == 0):
+            temperature = None
         return dict(accel=list(map(float, m.accel_m_s2)), gyro=list(map(float, m.gyro_rad_s)),
-                    temperature=m.temperature_c, **fields(m, 'accel_raw gyro_raw temp_raw sample_seq imu_identity'),
+                    temperature=temperature, **fields(m, 'accel_raw gyro_raw temp_raw sample_seq imu_identity'),
                     sample_to_publish_ms=(m.publish_stamp_us-m.mcu_stamp_us)/1000
                     if getattr(m,'publish_stamp_us',0) and m.publish_stamp_us >= m.mcu_stamp_us else None)
     if key in ('odom','filtered'):
@@ -216,6 +221,7 @@ class Cache:
         self.next_frame = 0
         self.receipts = {}
         self.boot = None
+        self.source_boot = {}
 
     def receive(self, key, msg):
         received = self.clock()
@@ -233,9 +239,20 @@ class Cache:
                 if self.boot is not None:
                     self.values.clear()
                     self.receipts.clear()
+                # A sensor can arrive before the first status. Never attribute
+                # an earlier controller's readings to the newly identified MCU.
+                for sensor, boot in self.source_boot.items():
+                    if boot != value['boot']:
+                        self.values.pop(sensor, None)
+                        self.receipts.pop(sensor, None)
+                self.source_boot.clear()
                 self.boot = value['boot']
-            if key in ('wheels','imu','raw_range') and self.boot is not None and str(getattr(msg, 'boot_id', None)) != self.boot:
-                value = None
+            if key in ('wheels', 'imu', 'raw_range'):
+                boot = str(getattr(msg, 'boot_id', None))
+                if self.boot is None:
+                    self.source_boot[key] = boot
+                elif boot != self.boot:
+                    value = None
             stamps = self.receipts.setdefault(key, deque(maxlen=200))
             if stamps and received-stamps[-1] > 2:
                 stamps.clear()
@@ -263,6 +280,79 @@ class Cache:
                     row['data'] = data
                 result[key] = row
             return result
+
+
+# Fixed boot identifiers from sim_mcu_node.py and the Gazebo adapter.
+SIM_BOOTS = {0x51A00001, 0xB5000001}
+MCU_STREAMS = ('mcu', 'wheels', 'imu', 'raw_range')
+
+
+def inspect_graph(node):
+    """Reject mixed graphs. ROS discovery is evidence of origin, not authentication."""
+    if node.count_publishers('/clock') or node.get_parameter('use_sim_time').value:
+        return 'blocked'
+    if any(name.startswith(('karv2_sim', 'gazebo', 'rosbag2_player', 'ros_gz_bridge'))
+           for name in node.get_node_names()):
+        return 'blocked'
+    status = None
+    for key in MCU_STREAMS:
+        endpoints = node.get_publishers_info_by_topic(TOPICS[key][0])
+        if len(endpoints) > 1 or any(
+            ep.node_name != 'karv2_mcu' or ep.node_namespace != '/' for ep in endpoints
+        ):
+            return 'blocked'
+        if key == 'mcu' and endpoints:
+            status = endpoints[0]
+    return 'karv2_mcu' if status else 'waiting'
+
+
+class RoverFeed:
+    """Expose observations only during a fresh, unambiguous MCU session."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.source = 'waiting'
+        self.checked = float('-inf')
+        self.cache = Cache(clock)
+
+    def refresh(self, node):
+        try:
+            source = inspect_graph(node)
+        except Exception as exc:
+            source = 'blocked'
+            node.get_logger().warning(f'Cannot check ROS publishers: {exc}', throttle_duration_sec=10)
+        with self.lock:
+            now = self.clock()
+            if self.source != source or now - self.checked > 1.5:
+                self.cache = Cache(self.clock)
+            self.source = source
+            self.checked = now
+
+    def receive(self, key, msg):
+        with self.lock:
+            if self.source != 'karv2_mcu' or self.clock() - self.checked > 1.5:
+                return
+            if key in MCU_STREAMS and (not msg.boot_id or msg.boot_id in SIM_BOOTS):
+                self.source = 'blocked'
+                self.cache = Cache(self.clock)
+                return
+            self.cache.receive(key, msg)
+
+    def snapshot(self, include_map=False):
+        with self.lock:
+            source = self.source
+            if self.clock() - self.checked > 1.5:
+                source = 'waiting'
+            rows = self.cache.snapshot(include_map)
+            if source == 'karv2_mcu' and rows['mcu']['state'] != 'recent':
+                source = 'waiting'
+            if source != 'karv2_mcu':
+                rows = {key: dict(topic=topic, state='waiting') for key, (topic, _) in TOPICS.items()}
+            else:
+                rows['map']['boot'] = rows['mcu']['data']['boot']
+            rows['mcu']['source'] = source
+            return rows
 
 
 def handler(cache, token=None):
@@ -307,7 +397,9 @@ def handler(cache, token=None):
                 types = {'.js':'text/javascript', '.css':'text/css', '.html':'text/html',
                          '.png':'image/png', '.zip':'application/zip'}
                 file = ROOT / name
-                if '/' in name or file.suffix not in types or not file.is_file() or file.is_symlink():
+                allowed = {'index.html', 'monitor.html', 'monitor.js', 'monitor.css', 'geometry.js',
+                           'instruments.js', 'KarV2-integration.zip'}
+                if name not in allowed or not file.is_file() or file.is_symlink():
                     return self.send_error(404)
                 body, mime = file.read_bytes(), types[file.suffix]
             self.send_response(200)
@@ -338,7 +430,10 @@ def subscribe(node, cache, camera=False):
     from tf2_msgs.msg import TFMessage
     from karv2_interfaces.msg import (WheelState, McuStatus, SupervisorStatus, MissionStatus,
                                       ImuRaw, WheelCommand, RangeSample)
-    types = locals().copy()
+    types = {cls.__name__: cls for cls in (
+        Odometry, OccupancyGrid, LaserScan, Image, Range, JointState, Imu, DiagnosticArray,
+        Twist, PoseWithCovarianceStamped, Bool, SpeedLimit, TFMessage, WheelState, McuStatus,
+        SupervisorStatus, MissionStatus, ImuRaw, WheelCommand, RangeSample)}
     for key, (topic, name) in TOPICS.items():
         if key == 'camera' and not camera:
             continue
@@ -357,11 +452,13 @@ def main():
     args = parser.parse_args()
     import rclpy
     token = secrets.token_urlsafe(32) if args.pair else None
-    cache = Cache()
+    cache = RoverFeed()
     server = ThreadingHTTPServer(('127.0.0.1', args.port), handler(cache, token))
     rclpy.init(args=[])
     node = rclpy.create_node('karv2_mission_monitor', start_parameter_services=False)
     try:
+        cache.refresh(node)
+        node.create_timer(0.5, lambda: cache.refresh(node))
         subscribe(node, cache, args.camera)
         if token:
             print('Private pairing token for this process only:', token, flush=True)

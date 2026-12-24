@@ -68,3 +68,30 @@ def test_nav2_footprint_matches_canonical_profile() -> None:
     global_ = ast.literal_eval(nav2["global_costmap"]["global_costmap"]["ros__parameters"]["footprint"])
     assert local == expected
     assert global_ == expected
+
+
+def test_ros_launch_guard_before_nodes(tmp_path, monkeypatch):
+    import pytest
+    import ament_index_python.packages as packages
+    import runpy
+    from launch import LaunchContext
+    from launch.actions import OpaqueFunction
+    from launch_ros.actions import Node
+
+    # Only construct the launch description. No drivers or nodes will run.
+    lookup = packages.get_package_share_directory
+    monkeypatch.setattr(packages, "get_package_share_directory",
+                        lambda name: str(tmp_path) if name == "slam_toolbox" else lookup(name))
+    entry = runpy.run_path(str(BRINGUP_ROOT / "launch/karv2_bringup.launch.py"))
+    items = entry["generate_launch_description"]().entities
+    guard = next(action for action in items if isinstance(action, OpaqueFunction))
+    assert items.index(guard) < next(i for i, item in enumerate(items) if isinstance(item, Node))
+    ctx = LaunchContext()
+    port = tmp_path / "one-port"
+    port.touch()
+    ctx.launch_configurations.update(mode="bench", launch_lidar="true",
+                                     mcu_port=str(port), lidar_port=str(port))
+    with pytest.raises(ValueError, match="same device"):
+        guard.execute(ctx)
+    ctx.launch_configurations["mode"] = "sim"
+    guard.execute(ctx)

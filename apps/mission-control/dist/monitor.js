@@ -4,7 +4,7 @@ const labels={tf:'Dynamic TF · latest batch',static_tf:'Static TF · latest bat
  demand:'Wheel command · observed',diagnostics:'Diagnostics',joints:'Wheel joints',inertial:'Processed IMU',
  manual:'Manual input',nav:'Navigation input',smoothed:'Smoothed input',safe:'Safe velocity topic',localization:'AMCL pose',mcu:'Motor controller',mission:'Mission',imu:'IMU',odom:'Wheel odometry',filtered:'Filtered odometry',stop:'Stop sign'}
 const local=['localhost','127.0.0.1'].includes(location.hostname)
-let sample=false, generation=0, snapshot=null, cached=null, previous={}
+let generation=0, snapshot=null, cached=null, previous={}
 for(const [id,label] of Object.entries(labels)){
  const section=document.createElement('section')
  section.id='signal-'+id
@@ -84,11 +84,11 @@ for(const key of historyKeys){
  lanes.set(key,bar)
 }
 function updateHistory(rows){
- const entry={time:new Date().toISOString(),streams:{}}
+ const entry={time:new Date().toISOString(),boot:rows?.mcu?.data?.boot,streams:{}}
  let fresh=0,missing=0
  for(const key of historyKeys){
   const row=rows?.[key]
-  const state=sample?row?'sample':'absent':row?.state||'offline'
+  const state=row?.state||'offline'
   entry.streams[key]={state,age_s:row?.age??null}
   if(state==='recent')fresh++
   if(['stale','invalid'].includes(state))missing++
@@ -100,12 +100,12 @@ function updateHistory(rows){
  }
  recentPolls.push(entry)
  if(recentPolls.length>90)recentPolls.shift()
- el('saveHealth').disabled=false
- el('window').textContent=sample?'Static example':recentPolls.length+' / 90 polls'
- el('healthSummary').textContent=sample?'Blue shows sample data. Camera imagery is absent.':fresh+' recent · '+missing+' stale or invalid · '+(historyKeys.length-fresh-missing)+' cached, waiting or offline'
+ el('saveHealth').disabled=!recentPolls.some(p=>p.boot)
+ el('window').textContent=recentPolls.length+' / 90 polls'
+ el('healthSummary').textContent=fresh+' recent · '+missing+' stale or invalid · '+(historyKeys.length-fresh-missing)+' cached, waiting or offline'
 }
 el('saveHealth').onclick=()=>{
- const payload={source:sample?'sample':'bridge polling',observations:recentPolls}
+ const payload={source:'bridge polling',observations:recentPolls}
  const a=document.createElement('a')
  a.href=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}))
  a.download='KarV2-stream-history.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
@@ -117,9 +117,9 @@ function render(rows,status){
  updateHistory(rows)
  el('save').disabled=!rows
  el('connection').textContent=status
- el('connection').dataset.state=sample?'sample':rows?'recent':'offline'
+ el('connection').dataset.state=rows?'recent':'offline'
  for(const key of ['scan','map','camera','wheels','supervisor',...Object.keys(labels)]){
-  const row=rows?.[key],state=row?.state||(sample?'absent':'offline'),data=row?.data
+  const row=rows?.[key],state=row?.state||'offline',data=row?.data
   const tag=el(key+'State')
   tag.textContent=state+(row?.age!=null?' · '+row.age.toFixed(1)+' s':'')
   tag.dataset.state=state
@@ -150,20 +150,6 @@ el('filter').oninput=()=>{
   el('signal-'+key).hidden=!(name+' '+(snapshot?.[key]?.topic||'')).toLowerCase().includes(el('filter').value.trim().toLowerCase())
  }
 }
-function fixture(){
- const points=Array.from({length:480},(_,i)=>{
-  const t=i*Math.PI/240,r=Math.min(4/Math.abs(Math.cos(t)),6/Math.abs(Math.sin(t)),i>57&&i<94?2:9)
-  return [r*Math.cos(t),r*Math.sin(t)]
- })
- const cells=Array.from({length:80},(_,y)=>Array.from({length:120},(_,x)=>
-  x<4||x>115||y<4||y>75?-1:x===4||x===115||y===4||y===75||x===42&&y<54||x>70&&x<86&&y>38&&y<56?100:0))
- const data={sonar_a:{distance_m:.61},sonar_b:{distance_m:.72},tof:{distance_m:.53},scan:{frame:'sample_laser',count:480,points},map:{frame:'sample_map',cells,width:120,height:80,resolution:.1},
- wheels:{state:'SIMULATED',rows:Array.from({length:4},(_,i)=>[0,0,0,100+i,'ZERO'])},
- supervisor:{gate:'SIM_NO_ACTUATION',armed:false,inhibit:'UNKNOWN',faults:'0x0'},
- mcu:{faults:'0x0',boot:'sample'},imu:{accel:[0,0,9.81],gyro:[0,0,0]},mission:{state:'WAIT_FOR_ARM',approved:false},
- odom:{frame:'sample_odom',x:0,y:0,speed:0},filtered:{frame:'sample_odom',x:0,y:0,speed:0},stop:{confirmed:false}}
- return Object.fromEntries(Object.entries(data).map(([k,v])=>[k,{data:v,state:'sample'}]))
-}
 let credential=''
 async function read(path){
  const url=local?path:'http://127.0.0.1:8765'+path
@@ -177,25 +163,36 @@ async function poll(token){
  try{
   const rows=await read('/api/status')
   if(token!==generation)return
+  const source=rows.mcu?.source
+  if(source!=='karv2_mcu' || rows.mcu?.state!=='recent' || !rows.mcu?.data?.boot){
+   cached=null
+   instruments.clear()
+   render(null,source==='blocked'?'Source rejected · check ROS publishers':
+    source==='waiting'?'Bridge connected · waiting for MCU':'Unverified source · update Pi bridge')
+   setTimeout(()=>poll(token),350)
+   return
+  }
   if(rows.map.state==='cached'){
-   if(cached?.seq!==rows.map.seq){
+   if(cached?.seq!==rows.map.seq||cached?.boot!==rows.mcu.data.boot){
     const map=await read('/api/map')
     if(token!==generation)return
-    cached=map
+    if(map.boot!==rows.mcu.data.boot||map.seq!==rows.map.seq||map.state!=='cached'){
+     cached=null
+    }else cached=map
    }
-   rows.map={...cached,age:rows.map.age}
+   if(cached)rows.map={...cached,age:rows.map.age}
   }else cached=null
   if(!rows.mcu?.state||!rows.wheels?.state)throw Error('Unexpected bridge response')
-  render(rows,'ROS bridge · read only')
+  render(rows,'MCU reporting · read only')
   el('setup').open=false
  }catch{
   if(token===generation){
    cached=null
+   instruments.clear()
    render(null,'Bridge unavailable · check tunnel, token and local network access')
    if(credential){
     credential=''
     el('disconnect').hidden=true
-    el('demo').disabled=false
     el('pair').hidden=false
     el('setup').open=true
     return
@@ -207,17 +204,14 @@ async function poll(token){
 function start(){
  generation++;cached=null
  instruments.clear()
- el('pair').hidden=local||!!credential||sample
+ el('pair').hidden=local||!!credential
  el('disconnect').hidden=!credential
- el('demo').disabled=!!credential
  el('filter').value=''
  el('filter').oninput()
  recentPolls.length=0
  for(const bar of lanes.values())bar.replaceChildren()
  previous={}
  el('log').textContent=''
- el('demo').textContent=sample?'Exit sample':'Preview sample'
- if(sample)return render(fixture(),'Sample · offline')
  render(null,local||credential?'Connecting…':'Local bridge required')
  if(local||credential)poll(generation)
 }
@@ -230,16 +224,14 @@ el('pair').onsubmit=e=>{
   return
  }
  credential=value
- sample=false
  start()
 }
 el('disconnect').onclick=()=>{credential='';start();el('setup').open=true}
-el('demo').onclick=()=>{sample=!sample;el('secret').value='';el('setup').open=!sample&&!local;start()}
 el('save').onclick=()=>{
  if(!snapshot)return
  const a=document.createElement('a')
- a.href=URL.createObjectURL(new Blob([JSON.stringify({source:sample?'sample':'ROS',saved:new Date().toISOString(),snapshot},(key,value)=>key==='pixels'?undefined:value)],{type:'application/json'}))
- a.download=sample?'sample.json':'ros-snapshot.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500)
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({source:'ROS',saved:new Date().toISOString(),snapshot},(key,value)=>key==='pixels'?undefined:value)],{type:'application/json'}))
+ a.download='ros-snapshot.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500)
 }
 el('setup').open=!local
 start()

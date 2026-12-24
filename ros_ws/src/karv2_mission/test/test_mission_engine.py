@@ -183,7 +183,7 @@ def test_stop_sign_opencv_detector_synthetic_frame() -> None:
     import math
     import cv2
     import numpy as np
-    from karv2_mission.stop_sign_detector import detect_red_octagon_bgr
+    from karv2_mission.vision import detect_red_octagon_bgr
 
     blank = np.zeros((240, 320, 3), dtype=np.uint8)
     assert detect_red_octagon_bgr(blank) is False
@@ -200,3 +200,46 @@ def test_stop_sign_opencv_detector_synthetic_frame() -> None:
     img_green = np.full((240, 320, 3), 240, dtype=np.uint8)
     cv2.rectangle(img_green, (120, 80), (200, 160), (0, 200, 0), -1)
     assert detect_red_octagon_bgr(img_green) is False
+
+
+def test_image_stride_and_invalid_payloads() -> None:
+    from karv2_mission.vision import decode_bgr
+
+    padded = bytes([1, 2, 3, 99, 4, 5, 6, 88])
+    assert decode_bgr(padded, 2, 1, 4, "rgb8").tolist() == [[[3, 2, 1]], [[6, 5, 4]]]
+    assert decode_bgr(padded, 2, 1, 4, "bgr8").tolist() == [[[1, 2, 3]], [[4, 5, 6]]]
+    assert decode_bgr(padded[:-1], 2, 1, 4, "rgb8") is None
+    assert decode_bgr(padded, 2, 2, 4, "rgb8") is None
+    assert decode_bgr(padded, 2, 1, 4, "mono8") is None
+
+
+def test_live_profile_rejects_ambiguous_approval_and_unsafe_rules(tmp_path):
+    import yaml
+
+    cfg, _ = validate_mission_profile(DRAFT_YAML, require_approved_for_live=False)
+    cfg["metadata"].update(approved=True, origin="surveyed_field")
+    cfg["rules_confirmation"].update(
+        start_trigger_mode="operator_local_arm", prior_mapping_permitted=True,
+        stop_sign_trigger_mode="camera_vision", scoring_and_boundary_faults="test fixture",
+        dwell_nav_stop_s=2, dwell_stop_action_s=2)
+    path = tmp_path / "test_only.yaml"
+
+    def issues():
+        path.write_text(yaml.safe_dump(cfg))
+        return validate_mission_profile(path)[1]
+
+    assert not issues()
+    for section, field, invalid in [
+        (cfg["metadata"], "approved", "false"),
+        (cfg["rules_confirmation"], "prior_mapping_permitted", False),
+        (cfg["rules_confirmation"], "stop_sign_trigger_mode", "camera_vison"),
+        (cfg["rules_confirmation"], "start_trigger_mode", "unknown"),
+        (cfg["rules_confirmation"], "dwell_nav_stop_s", True),
+        (cfg["rules_confirmation"], "dwell_stop_action_s", float("nan")),
+        (cfg["checkpoints"][0], "timeout_s", "inf"),
+        (cfg["checkpoints"][0], "x_m", float("inf")),
+    ]:
+        original = section[field]
+        section[field] = invalid
+        assert issues(), field
+        section[field] = original

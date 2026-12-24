@@ -97,11 +97,39 @@ static void unlock_ctrl(void)
     xSemaphoreGive(g_ctrl_mutex);
 }
 
+/* Physical output cache, accessed only with g_ctrl_mutex held. */
+static int16_t prev_duty[KV2_WHEEL_COUNT];
+static bool prev_active;
+
+static void record_write_locked(const int16_t duty[KV2_WHEEL_COUNT])
+{
+    /* Start reversal timing after the PWM update, rounding up to a millisecond. */
+    const uint64_t zero_ms = (now_us() + 999ULL) / 1000ULL;
+    prev_active = false;
+    for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
+        if (prev_duty[i] && !duty[i]) {
+            g_control.zero_since_ms[i] = zero_ms;
+        }
+        prev_duty[i] = duty[i];
+        prev_active |= duty[i] != 0;
+    }
+}
+
+static bool disable_locked(void)
+{
+    const int16_t zero[KV2_WHEEL_COUNT] = {0};
+    if (!kv2_motor_hw_force_zero()) {
+        g_control.motor_output_ready = false;
+        kv2_control_latch_fault(&g_control, KV2_FAULT_PWM_WRITE, now_ms());
+        return false;
+    }
+    record_write_locked(zero);
+    return true;
+}
+
 static void motor_task(void *arg)
 {
     (void)arg;
-    int16_t prev_duty[KV2_WHEEL_COUNT] = {0};
-    bool prev_active = false;
     TickType_t last_wake = xTaskGetTickCount();
     const TickType_t period_ticks = pdMS_TO_TICKS(KV2_CONTROL_PERIOD_MS);
 
@@ -148,20 +176,13 @@ static void motor_task(void *arg)
 
         if (should_apply) {
             if (is_faulted) {
-                if (!kv2_motor_hw_force_zero()) {
-                    kv2_control_latch_fault(&g_control, KV2_FAULT_PWM_WRITE, now_ms());
-                }
-                memset(prev_duty, 0, sizeof(prev_duty));
-                prev_active = false;
+                (void)disable_locked();
             } else if (!kv2_motor_hw_apply(target_duty, invert)) {
-                (void)kv2_motor_hw_force_zero();
+                (void)disable_locked();
                 g_control.motor_output_ready = false;
                 kv2_control_latch_fault(&g_control, KV2_FAULT_PWM_WRITE, now_ms());
-                memset(prev_duty, 0, sizeof(prev_duty));
-                prev_active = false;
             } else {
-                memcpy(prev_duty, target_duty, sizeof(prev_duty));
-                prev_active = any_nonzero;
+                record_write_locked(target_duty);
             }
         }
 
@@ -178,7 +199,7 @@ static void on_wheel_command(const void *msgin)
         return;
     }
     lock_ctrl();
-    (void)kv2_control_accept_command(
+    const bool accepted = kv2_control_accept_command(
         &g_control,
         cmd->session_id,
         cmd->seq,
@@ -188,6 +209,9 @@ static void on_wheel_command(const void *msgin)
         cmd->duty_pct,
         cmd->target_rpm,
         now_ms());
+    if (accepted && (cmd->mode == KV2_CMD_STOP_LATCH || cmd->mode == KV2_CMD_DISARM_NEUTRAL)) {
+        (void)disable_locked();
+    }
     unlock_ctrl();
 }
 
@@ -237,8 +261,10 @@ static void on_stop_service(const void *req_ptr, void *res_ptr)
     lock_ctrl();
     const uint64_t t_ms = now_ms();
     kv2_control_stop(&g_control, req->latch_stop, t_ms);
-    bool ok = true;
-    if (req->clear_latch_and_fault) {
+    bool ok = disable_locked();
+    if (req->latch_stop && req->clear_latch_and_fault) {
+        ok = false;  /* STOP wins, reject contradictory clear. */
+    } else if (ok && req->clear_latch_and_fault) {
         ok = kv2_control_clear_latch_and_fault(&g_control, t_ms);
     }
     res->accepted = ok;
@@ -290,6 +316,16 @@ static void on_config_service(const void *req_ptr, void *res_ptr)
     }
 
     lock_ctrl();
+    _Static_assert(karv2_interfaces__srv__McuConfig_Request__OP_STAGE_RAM == 1 &&
+                   karv2_interfaces__srv__McuConfig_Request__OP_COMMIT_NVS == 2 &&
+                   karv2_interfaces__srv__McuConfig_Request__OP_RESET_DEFAULTS == 3,
+                   "MCU configuration opcode mismatch");
+    if (!kv2_config_is_write(req->operation)) {
+        const Kv2Config snap = g_control.config;
+        unlock_ctrl();
+        fill_cfg_response(res, &snap, false, karv2_interfaces__srv__McuConfig_Response__REJECT_INVALID_RANGE, req->request_id);
+        return;
+    }
     if (g_config_busy) {
         const Kv2Config snap = g_control.config;
         unlock_ctrl();
@@ -386,6 +422,7 @@ static void on_wheel_test_service(const void *req_ptr, void *res_ptr)
         (karv2_interfaces__srv__McuWheelTest_Response *)res_ptr;
 
     lock_ctrl();
+    const bool cancelling = req->cancel && g_control.wheel_test.active;
     Kv2WheelTestReject rej;
     if (!req->cancel && (g_config_busy || kv2_motor_hw_read_inhibit() != KV2_INHIBIT_RELEASED_RUN)) {
         rej = KV2_TEST_REJECT_MOTOR_HW_NOT_READY;
@@ -403,6 +440,9 @@ static void on_wheel_test_service(const void *req_ptr, void *res_ptr)
             req->session_id,
             req->cancel,
             now_ms());
+    }
+    if (cancelling && !disable_locked()) {
+        rej = KV2_TEST_REJECT_MOTOR_HW_NOT_READY;
     }
     res->accepted = (rej == KV2_TEST_REJECT_NONE);
     res->reject_reason = (uint8_t)rej;
@@ -747,6 +787,7 @@ static void uros_task(void *arg)
         default:
             lock_ctrl();
             kv2_control_on_agent_lost(&g_control, now_ms());
+            (void)disable_locked();
             unlock_ctrl();
             destroy_uros_entities(&entities);
             state = UROS_WAITING_AGENT;
@@ -796,7 +837,9 @@ void app_main(void)
         }
         unlock_ctrl();
     }
-    (void)kv2_sensors_start(&g_sensors);
+    if (kv2_sensors_start(&g_sensors) != ESP_OK) {
+        kv2_control_latch_fault(&g_control, KV2_FAULT_ENCODER_HW | KV2_FAULT_IMU_HW, now_ms());
+    }
 
     if (xTaskCreate(motor_task, "kv2_motor", 4096, NULL, 8, NULL) != pdPASS) {
         lock_ctrl();

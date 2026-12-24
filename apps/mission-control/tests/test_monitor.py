@@ -32,6 +32,19 @@ class MonitorTest(unittest.TestCase):
         self.cache.receive('imu', Msg(valid=False))
         self.assertNotIn('data', self.cache.snapshot()['imu'])
 
+    def test_gazebo_imu_without_thermometer(self):
+        msg = Msg(valid=True, gyro_rad_s=[0,0,0], accel_m_s2=[0,0,9.8],
+                  temperature_c=math.nan, imu_identity=0, publish_stamp_us=0)
+        self.cache.receive('imu', msg)
+        self.assertIsNone(self.cache.snapshot()['imu']['data']['temperature'])
+        msg.imu_identity = 0x70
+        self.cache.receive('imu', msg)
+        self.assertEqual(self.cache.snapshot()['imu']['state'], 'invalid')
+        msg.imu_identity = 0
+        msg.accel_m_s2[0] = math.nan
+        self.cache.receive('imu', msg)
+        self.assertEqual(self.cache.snapshot()['imu']['state'], 'invalid')
+
     def test_camera(self):
         import base64
         image = Msg(width=2, height=2, step=8, encoding='bgr8',
@@ -91,6 +104,7 @@ class MonitorTest(unittest.TestCase):
             self.assertEqual(json.loads(request('/api/status',200))['mcu']['state'],'waiting')
             self.assertEqual(json.loads(request('/api/map',200))['state'],'waiting')
             request('/../bridge/monitor.py',404)
+            request('/app.js',404)
             request('/api/arm',404)
             request('/api/status',501,'POST')
             request('/api/status',403,headers={'Host':'unrelated.invalid'})
