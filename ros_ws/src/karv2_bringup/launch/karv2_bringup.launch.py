@@ -6,12 +6,23 @@ from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, TimerAction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+
+def _check_ports(context):
+    from karv2_base.serial_ports import validate_ports
+
+    validate_ports(
+        LaunchConfiguration("mode").perform(context),
+        LaunchConfiguration("mcu_port").perform(context),
+        LaunchConfiguration("lidar_port").perform(context),
+        LaunchConfiguration("launch_lidar").perform(context).lower() == "true",
+    )
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -360,6 +371,7 @@ def generate_launch_description() -> LaunchDescription:
             launch_lidar_arg,
             enable_vision_arg,
             camera_topic_arg,
+            OpaqueFunction(function=_check_ports),
             description_launch,
             micro_ros_agent,
             sllidar_node,

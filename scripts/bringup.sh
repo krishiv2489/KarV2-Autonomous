@@ -66,6 +66,10 @@ if [[ "$MODE" != "sim" ]]; then
     echo "ERROR: MCU serial device missing (mcu=$MCU_PORT). Run ./scripts/doctor.sh." >&2
     exit 1
   fi
+  if [[ "$LAUNCH_LIDAR" == "true" && "$MCU_PORT" -ef "$LIDAR_PORT" ]]; then
+    echo "ERROR: ESP32 and LiDAR resolve to the same device." >&2
+    exit 1
+  fi
   if [[ "$LAUNCH_LIDAR" == "true" && ! -e "$LIDAR_PORT" ]]; then
     echo "ERROR: LiDAR serial device missing (lidar=$LIDAR_PORT) while --launch-lidar=true. Run ./scripts/doctor.sh or disable LiDAR launch." >&2
     exit 1
