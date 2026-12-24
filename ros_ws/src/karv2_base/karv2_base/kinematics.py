@@ -142,15 +142,9 @@ class MonotonicMcuClock:
                 self._last_mcu_us[stream] = mcu_stamp_us
                 self._last_stamp_ns[stream] = base_ns
                 return base_ns
-            if mcu_stamp_us == prev_mcu:
+            # A time reset is legitimate only under a new boot identity.
+            if mcu_stamp_us <= prev_mcu:
                 return None
-            if mcu_stamp_us < prev_mcu:
-                base_ns = max(host_now_ns, prev_ns + 1)
-                self._base_ros_ns[stream] = base_ns
-                self._base_mcu_us[stream] = mcu_stamp_us
-                self._last_mcu_us[stream] = mcu_stamp_us
-                self._last_stamp_ns[stream] = base_ns
-                return base_ns
 
             candidate = max(1, self._base_ros_ns[stream] + (mcu_stamp_us - self._base_mcu_us[stream]) * 1000)
             if candidate <= prev_ns:

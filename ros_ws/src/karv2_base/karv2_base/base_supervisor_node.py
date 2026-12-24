@@ -36,6 +36,7 @@ from .imu_timing import ImuTiming
 from .arm_policy import arm_limits
 from .config_loader import RobotProfileSummary, node_profile
 from .motion_limits import duty_pair, resolve, supports_session
+from .evidence import expected_source, usable_scan
 from .kinematics import (
     GATE_REASON_CALIBRATION_INCOMPLETE,
     GATE_REASON_DISARMED,
@@ -122,6 +123,7 @@ class KarV2BaseSupervisorNode(Node):
         self._last_status: McuStatus | None = None
         self._last_status_mono: float | None = None
         self._last_scan_mono: float | None = None
+        self._scan_stamp_ns = 0
         self._last_ekf_mono: float | None = None
         self._last_cmd_mono: float | None = None
         self._cmd_vx: float = 0.0
@@ -235,9 +237,14 @@ class KarV2BaseSupervisorNode(Node):
             self._next_session_seed = 1
         return self._next_session_seed
 
-    def _on_scan(self, _: LaserScan) -> None:
+    def _on_scan(self, msg: LaserScan) -> None:
         with self._lock:
-            self._last_scan_mono = time.monotonic()
+            now_ns = self.get_clock().now().nanoseconds
+            if not usable_scan(msg, now_ns, self._scan_stamp_ns, self._profile.scan_timeout_s):
+                # Drop malformed packets. Never renew the previous observation.
+                return
+            self._scan_stamp_ns = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+            self._last_scan_mono = time.monotonic() - (now_ns - self._scan_stamp_ns) / 1e9
 
     def _on_ekf_odom(self, _: Odometry) -> None:
         with self._lock:
@@ -278,7 +285,20 @@ class KarV2BaseSupervisorNode(Node):
     def _on_mcu_status(self, msg: McuStatus) -> None:
         need_cfg_sync = False
         with self._lock:
-            if self._last_status is None or self._last_status.boot_id != msg.boot_id:
+            previous = self._last_status
+            if (previous and previous.boot_id == msg.boot_id and
+                    msg.mcu_stamp_us <= previous.mcu_stamp_us):
+                return
+            if previous is None or previous.boot_id != msg.boot_id or previous.config_rev != msg.config_rev:
+                # Never carry motion authority or freshness across controllers or configurations.
+                self._stop_epoch += 1
+                self._armed_by_supervisor = self._autonomy_mode = False
+                self._owner_id = WheelCommand.OWNER_NONE
+                self._session_id = 0
+                self._last_cmd_mono = self._last_wheel_mono = self._last_imu_mono = None
+                self._cmd_vx = self._cmd_wz = 0.0
+                self._last_wheel_state = self._latest_imu_gz = None
+                self._odom_reason = self._imu_reason = "waiting"
                 self._synced_config_rev = None
                 self._synced_invert = None
                 self._rpm_config_matches = False
@@ -340,7 +360,10 @@ class KarV2BaseSupervisorNode(Node):
     def _on_imu_raw(self, msg: ImuRaw) -> None:
         received = time.monotonic_ns() // 1000
         host_now_ns = self.get_clock().now().nanoseconds
-        stamp_ns = self._clock_mapper.stamp_ns(int(msg.boot_id), int(msg.mcu_stamp_us), host_now_ns, stream="imu")
+        with self._lock:
+            if self._last_status is None or self._last_status.boot_id != msg.boot_id:
+                return
+            stamp_ns = self._clock_mapper.stamp_ns(int(msg.boot_id), int(msg.mcu_stamp_us), host_now_ns, stream="imu")
         if stamp_ns is None:
             with self._lock:
                 self._imu_timing.add(msg, received, 0)
@@ -359,6 +382,10 @@ class KarV2BaseSupervisorNode(Node):
             imu_rpy_rad=prof.imu_rpy_rad if prof else (0.0, 0.0, 0.0),
         )
         with self._lock:
+            if self._last_status is None or self._last_status.boot_id != msg.boot_id:
+                return
+            if not res.available:
+                self._last_imu_mono = self._latest_imu_gz = None
             self._imu_timing.add(msg, received, time.monotonic_ns() // 1000 if res.available else 0)
             self._imu_reason = res.reason
             if res.available:
@@ -382,10 +409,13 @@ class KarV2BaseSupervisorNode(Node):
 
     def _on_wheel_state(self, msg: WheelState) -> None:
         host_now_ns = self.get_clock().now().nanoseconds
-        stamp_ns = self._clock_mapper.stamp_ns(int(msg.boot_id), int(msg.mcu_stamp_us), host_now_ns, stream="wheel")
-        if stamp_ns is None:
-            return
         with self._lock:
+            if (self._last_status is None or self._last_status.boot_id != msg.boot_id
+                    or self._last_status.config_rev != msg.config_rev):
+                return
+            stamp_ns = self._clock_mapper.stamp_ns(int(msg.boot_id), int(msg.mcu_stamp_us), host_now_ns, stream="wheel")
+            if stamp_ns is None:
+                return
             self._last_wheel_state = msg
             self._last_wheel_mono = time.monotonic()
             imu_gz = self._latest_imu_gz
@@ -574,7 +604,8 @@ class KarV2BaseSupervisorNode(Node):
                                 and self._synced_invert == self._profile.motor_invert)
                 rpm_matches = self._rpm_config_matches
             now_m = time.monotonic()
-            if status is None or status_mono is None or (now_m - status_mono) > max(self._mcu_timeout_s, 1.0):
+            if (status is None or not expected_source(status.boot_id, self._sim_mode)
+                    or status_mono is None or (now_m - status_mono) > max(self._mcu_timeout_s, 1.0)):
                 res.accepted = False
                 res.gate_reason = GATE_REASON_MCU_OFFLINE
                 res.mcu_state = WheelState.STATE_DISARMED
@@ -745,7 +776,8 @@ class KarV2BaseSupervisorNode(Node):
             status = self._last_status
             wheel_fresh = self._last_wheel_mono is not None and (now_m - self._last_wheel_mono) <= self._mcu_timeout_s
             status_fresh = self._last_status_mono is not None and (now_m - self._last_status_mono) <= max(self._mcu_timeout_s, 1.0)
-            mcu_connected = status_fresh and wheel_fresh
+            mcu_connected = (status_fresh and wheel_fresh and status is not None
+                             and expected_source(status.boot_id, self._sim_mode))
             imu_fresh = self._last_imu_mono is not None and (now_m - self._last_imu_mono) <= (prof.imu_timeout_s if prof else 0.35)
             odom_fresh = wheel_fresh and (self._odom_reason in {"ok", "baseline_initialized"})
             scan_fresh = self._last_scan_mono is not None and (now_m - self._last_scan_mono) <= (prof.scan_timeout_s if prof else 0.50)
