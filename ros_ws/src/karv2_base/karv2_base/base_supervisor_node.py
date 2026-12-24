@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import math
 import threading
 import time
@@ -120,6 +121,7 @@ class KarV2BaseSupervisorNode(Node):
         self._last_wheel_state: WheelState | None = None
         self._last_wheel_mono: float | None = None
         self._last_imu_mono: float | None = None
+        self._retired_boots = deque(maxlen=16)
         self._last_status: McuStatus | None = None
         self._last_status_mono: float | None = None
         self._last_scan_mono: float | None = None
@@ -285,7 +287,11 @@ class KarV2BaseSupervisorNode(Node):
     def _on_mcu_status(self, msg: McuStatus) -> None:
         need_cfg_sync = False
         with self._lock:
+            if msg.boot_id in self._retired_boots or not msg.mcu_stamp_us:
+                return
             previous = self._last_status
+            if previous and previous.boot_id != msg.boot_id:
+                self._retired_boots.append(previous.boot_id)
             if (previous and previous.boot_id == msg.boot_id and
                     msg.mcu_stamp_us <= previous.mcu_stamp_us):
                 return
@@ -364,26 +370,23 @@ class KarV2BaseSupervisorNode(Node):
             if self._last_status is None or self._last_status.boot_id != msg.boot_id:
                 return
             stamp_ns = self._clock_mapper.stamp_ns(int(msg.boot_id), int(msg.mcu_stamp_us), host_now_ns, stream="imu")
-        if stamp_ns is None:
-            with self._lock:
+            if stamp_ns is None:
                 self._imu_timing.add(msg, received, 0)
-            return
-        prof = self._profile
-        res = process_imu_raw(
-            valid=bool(msg.valid),
-            accel_m_s2=(float(msg.accel_m_s2[0]), float(msg.accel_m_s2[1]), float(msg.accel_m_s2[2])),
-            gyro_rad_s=(float(msg.gyro_rad_s[0]), float(msg.gyro_rad_s[1]), float(msg.gyro_rad_s[2])),
-            gyro_bias_rad_s=prof.gyro_bias_rad_s if prof else (0.0, 0.0, 0.0),
-            accel_bias_m_s2=prof.accel_bias_m_s2 if prof else (0.0, 0.0, 0.0),
-            gyro_variance=prof.gyro_variance_rad2_s2 if prof else 0.0025,
-            accel_variance=prof.accel_variance_m2_s4 if prof else 0.04,
-            max_tilt_roll_deg=prof.max_tilt_roll_deg if prof else 18.0,
-            max_tilt_pitch_deg=prof.max_tilt_pitch_deg if prof else 20.0,
-            imu_rpy_rad=prof.imu_rpy_rad if prof else (0.0, 0.0, 0.0),
-        )
-        with self._lock:
-            if self._last_status is None or self._last_status.boot_id != msg.boot_id:
                 return
+            # Keep conversion and freshness updates ordered across reentrant callbacks.
+            prof = self._profile
+            res = process_imu_raw(
+                valid=bool(msg.valid),
+                accel_m_s2=(float(msg.accel_m_s2[0]), float(msg.accel_m_s2[1]), float(msg.accel_m_s2[2])),
+                gyro_rad_s=(float(msg.gyro_rad_s[0]), float(msg.gyro_rad_s[1]), float(msg.gyro_rad_s[2])),
+                gyro_bias_rad_s=prof.gyro_bias_rad_s if prof else (0.0, 0.0, 0.0),
+                accel_bias_m_s2=prof.accel_bias_m_s2 if prof else (0.0, 0.0, 0.0),
+                gyro_variance=prof.gyro_variance_rad2_s2 if prof else 0.0025,
+                accel_variance=prof.accel_variance_m2_s4 if prof else 0.04,
+                max_tilt_roll_deg=prof.max_tilt_roll_deg if prof else 18.0,
+                max_tilt_pitch_deg=prof.max_tilt_pitch_deg if prof else 20.0,
+                imu_rpy_rad=prof.imu_rpy_rad if prof else (0.0, 0.0, 0.0),
+            )
             if not res.available:
                 self._last_imu_mono = self._latest_imu_gz = None
             self._imu_timing.add(msg, received, time.monotonic_ns() // 1000 if res.available else 0)

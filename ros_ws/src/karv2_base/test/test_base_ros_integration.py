@@ -354,6 +354,8 @@ def test_reboot_and_delayed_packets_do_not_restore_freshness():
         epoch = base._stop_epoch
         base._on_mcu_status(McuStatus(boot_id=0xB5000001, mcu_stamp_us=1, config_rev=1))
         assert base._stop_epoch > epoch and base._last_wheel_mono is None
+        base._on_mcu_status(McuStatus(boot_id=boot, mcu_stamp_us=1300, config_rev=1))
+        assert base._last_status.boot_id == 0xB5000001
         base._on_wheel_state(WheelState(boot_id=boot, mcu_stamp_us=1200, config_rev=1))
         base._on_imu_raw(ImuRaw(boot_id=boot, mcu_stamp_us=1200, valid=True))
         assert base._last_wheel_mono is None and base._last_imu_mono is None
