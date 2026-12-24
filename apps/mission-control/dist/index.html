@@ -6,7 +6,7 @@
 <header><b>KarV2 <span>/</span> Mission Control</b><a href="KarV2-integration.zip">Download Pi bridge ↓</a></header>
 <main>
 <div class="bar"><div><small>ROS 2 &nbsp; / &nbsp; READ ONLY</small><h1>Sensor console</h1></div>
-<div><strong id="connection" role="status">Waiting for bridge</strong> <button id="save" disabled>Snapshot</button></div></div>
+<div><strong id="connection" role="status">Waiting for bridge</strong> <button id="save" disabled>Save snapshot</button></div></div>
 <form id="pair" hidden>
 <label>Local bridge token <input type="password" id="secret" autocomplete="off" required maxlength="100" placeholder="Paste token from the Pi"></label>
 <button id="connect">Connect</button>
@@ -16,6 +16,7 @@
 <p>Download the <a href="KarV2-integration.zip">integration kit</a> or use the GitHub checkout. From apps/mission-control in a sourced KarV2 ROS 2 shell, run <code>python3 bridge/monitor.py</code> and open <code>http://127.0.0.1:8765</code> on that machine. Add <code>--camera</code> for the ROS raw image feed. For remote access use the SSH tunnel in the README.</p>
 <p>For this hosted console, start the bridge with <code>--pair</code>. Forward the Pi port to this computer over SSH, then paste the private token above. It stays in this tab until disconnect or reload. Allow local network access in this browser only if you trust this site. If blocked, disconnect and use Open locally instead.</p>
 <p>Times show receipt age on the Pi. Use a dedicated hardware ROS domain. Publisher checks detect known simulators and replay tools. They cannot authenticate a physical sensor.</p></details>
+<div class="source" id="evidence" hidden><span>Controller boot <b id="boot"></b></span><span>Last MCU report <b id="age"></b></span><span>Encoder calibration <b id="ppr"></b></span></div>
 <div id="summary" aria-label="Reported rover state"></div>
 <nav aria-label="Monitor views"><button data-page="overview">Overview</button><button data-page="sensors">Perception</button><button data-page="details">Signals</button><button data-page="history">Health &amp; logs</button></nav>
 <div id="overview" class="grid">
@@ -43,5 +44,5 @@
 <p id="healthSummary">Waiting for a source</p>
 <div id="lanes"></div><footer>One column per browser poll, newest on the right. Blank intervals have no observation. Receipt state does not establish hardware readiness.</footer>
 </section>
-<section><div class="bar"><h2>Connection log</h2><button id="clear">Clear</button></div><pre id="log" aria-live="polite"></pre></section>
+<section><div class="bar"><h2>Connection log</h2><button id="clear" aria-label="Clear connection log">Clear</button></div><pre id="log" tabindex="0" role="region" aria-label="Connection events, newest first"></pre></section>
 </div></main><script src="geometry.js"></script><script src="instruments.js"></script><script src="monitor.js"></script></body></html>
