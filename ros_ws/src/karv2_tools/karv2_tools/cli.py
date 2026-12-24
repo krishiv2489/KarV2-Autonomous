@@ -301,73 +301,18 @@ def _config_matches_profile(response: Any, raw_profile: dict[str, Any]) -> bool:
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
-    root = _default_repo_root()
-    rpath = _robot_profile_path(args)
-    mpath = _mission_profile_path(args)
+    from .doctor import display, inventory, live_observations
 
-    report: dict[str, Any] = {
-        "repo_root": str(root),
-        "robot_profile": str(rpath),
-        "mission_profile": str(mpath),
-        "checks": {},
-    }
-
-    try:
-        _, summary = load_and_validate_robot_profile(rpath)
-        report["checks"]["robot_profile"] = {
-            "ok": True,
-            "revision": summary.revision,
-            "ppr_calibrated": summary.ppr_calibrated,
-            "provisional_count": len(summary.provisional_fields),
-        }
-    except Exception as exc:
-        report["checks"]["robot_profile"] = {"ok": False, "error": str(exc)}
-
-    try:
-        _, issues = validate_mission_profile(mpath, require_approved_for_live=True)
-        report["checks"]["mission_profile_live_ready"] = {"ok": len(issues) == 0, "blocking_issues": issues}
-    except Exception as exc:
-        report["checks"]["mission_profile_live_ready"] = {"ok": False, "error": str(exc)}
-
-    disk = shutil.disk_usage(root)
-    free_gb = disk.free / (1024 ** 3)
-    report["checks"]["disk_free_gb"] = {"free_gb": round(free_gb, 2), "ok": free_gb >= 1.0}
-
-    serial_links = []
-    for p in ("/dev/karv2_esp32", "/dev/karv2_rplidar"):
-        if Path(p).exists():
-            serial_links.append(p)
-    by_id = sorted(str(x) for x in Path("/dev/serial/by-id").glob("*")) if Path("/dev/serial/by-id").is_dir() else []
-    report["checks"]["serial_devices"] = {"karv2_symlinks": serial_links, "by_id": by_id}
-
+    report = inventory(_default_repo_root(), _robot_profile_path(args), _mission_profile_path(args))
     if not args.offline:
         from .ros_client import KarV2RosClient
         cli = KarV2RosClient()
         try:
             time.sleep(1.0)
-            snap = cli.snapshot()
-            ms = snap["mcu_status"]
-            sup = snap["sup_status"]
-            sc = snap["scan"]
-            report["checks"]["ros_live"] = {
-                "mcu_online": ms is not None and (snap["mcu_age_s"] or 99) < 2.0,
-                "mcu_state": int(ms.state) if ms else None,
-                "mcu_ppr_calibrated": bool(ms.ppr_calibrated) if ms else None,
-                "mcu_fault_flags": int(ms.fault_flags) if ms else None,
-                "supervisor_online": sup is not None and (snap["sup_age_s"] or 99) < 2.0,
-                "scan_online": sc is not None and (snap["scan_age_s"] or 99) < 1.5,
-                "tf_ready": bool(sup.tf_ready) if sup else None,
-            }
+            report["checks"]["ros_live"] = live_observations(cli.snapshot())
         finally:
             cli.close(release_manual_motion=False)
-
-    if args.json:
-        print(json.dumps(report, indent=2))
-    else:
-        print("=== KarV2 Doctor Report ===")
-        print(json.dumps(report, indent=2))
-    ok = report["checks"]["robot_profile"]["ok"] and report["checks"]["disk_free_gb"]["ok"]
-    return 0 if ok else 1
+    return display(report, args.json)
 
 
 def _cmd_status(args: argparse.Namespace) -> int:

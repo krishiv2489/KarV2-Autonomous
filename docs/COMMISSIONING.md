@@ -28,6 +28,20 @@ lsusb
 ls -l /dev/serial/by-id /dev/serial/by-path /dev/ttyUSB* /dev/ttyACM* /dev/karv2_* 2>&1 || true
 ```
 
+For a machine-readable record run `./scripts/doctor.sh --offline --json > doctor.json`.
+The offline path needs Python 3 and PyYAML. It reads profiles and host metadata without
+opening a serial port, starting ROS or invoking Docker. Human-readable host details
+go to stderr. The file contains one JSON object.
+
+- `offline: true` means no live controller state has been checked.
+- `checks.serial_devices.identity` is `UNKNOWN` when either link is missing.
+  `DISTINCT` checks only that the devices differ. Verify their actual roles separately.
+  `CONFLICT` or `ERROR` requires investigation before serial bringup.
+- Exit zero means the inventory ran with parseable profiles, adequate disk space
+  and no detected serial conflict. Missing adapters, uncalibrated encoders and
+  the intentionally blocked draft mission are possible. This result never authorizes motion.
+- A live report suppresses stale MCU and supervisor values. Missing readings remain unknown.
+
 Do not identify devices by `/dev/ttyUSB0` alone. For every attached adapter, record the persistent path, USB vendor/product, serial, and physical port:
 
 ```bash
