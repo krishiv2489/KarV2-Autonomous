@@ -282,6 +282,79 @@ class Cache:
             return result
 
 
+# Fixed boot identifiers from sim_mcu_node.py and the Gazebo adapter.
+SIM_BOOTS = {0x51A00001, 0xB5000001}
+MCU_STREAMS = ('mcu', 'wheels', 'imu', 'raw_range')
+
+
+def inspect_graph(node):
+    """Reject mixed graphs. ROS discovery is evidence of origin, not authentication."""
+    if node.count_publishers('/clock') or node.get_parameter('use_sim_time').value:
+        return 'blocked'
+    if any(name.startswith(('karv2_sim', 'gazebo', 'rosbag2_player', 'ros_gz_bridge'))
+           for name in node.get_node_names()):
+        return 'blocked'
+    status = None
+    for key in MCU_STREAMS:
+        endpoints = node.get_publishers_info_by_topic(TOPICS[key][0])
+        if len(endpoints) > 1 or any(
+            ep.node_name != 'karv2_mcu' or ep.node_namespace != '/' for ep in endpoints
+        ):
+            return 'blocked'
+        if key == 'mcu' and endpoints:
+            status = endpoints[0]
+    return 'karv2_mcu' if status else 'waiting'
+
+
+class RoverFeed:
+    """Expose observations only during a fresh, unambiguous MCU session."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.source = 'waiting'
+        self.checked = float('-inf')
+        self.cache = Cache(clock)
+
+    def refresh(self, node):
+        try:
+            source = inspect_graph(node)
+        except Exception as exc:
+            source = 'blocked'
+            node.get_logger().warning(f'Cannot check ROS publishers: {exc}', throttle_duration_sec=10)
+        with self.lock:
+            now = self.clock()
+            if self.source != source or now - self.checked > 1.5:
+                self.cache = Cache(self.clock)
+            self.source = source
+            self.checked = now
+
+    def receive(self, key, msg):
+        with self.lock:
+            if self.source != 'karv2_mcu' or self.clock() - self.checked > 1.5:
+                return
+            if key in MCU_STREAMS and (not msg.boot_id or msg.boot_id in SIM_BOOTS):
+                self.source = 'blocked'
+                self.cache = Cache(self.clock)
+                return
+            self.cache.receive(key, msg)
+
+    def snapshot(self, include_map=False):
+        with self.lock:
+            source = self.source
+            if self.clock() - self.checked > 1.5:
+                source = 'waiting'
+            rows = self.cache.snapshot(include_map)
+            if source == 'karv2_mcu' and rows['mcu']['state'] != 'recent':
+                source = 'waiting'
+            if source != 'karv2_mcu':
+                rows = {key: dict(topic=topic, state='waiting') for key, (topic, _) in TOPICS.items()}
+            else:
+                rows['map']['boot'] = rows['mcu']['data']['boot']
+            rows['mcu']['source'] = source
+            return rows
+
+
 def handler(cache, token=None):
     class Monitor(BaseHTTPRequestHandler):
         def from_site(self):
@@ -324,7 +397,9 @@ def handler(cache, token=None):
                 types = {'.js':'text/javascript', '.css':'text/css', '.html':'text/html',
                          '.png':'image/png', '.zip':'application/zip'}
                 file = ROOT / name
-                if '/' in name or file.suffix not in types or not file.is_file() or file.is_symlink():
+                allowed = {'index.html', 'monitor.html', 'monitor.js', 'monitor.css', 'geometry.js',
+                           'instruments.js', 'KarV2-integration.zip'}
+                if name not in allowed or not file.is_file() or file.is_symlink():
                     return self.send_error(404)
                 body, mime = file.read_bytes(), types[file.suffix]
             self.send_response(200)
@@ -377,11 +452,13 @@ def main():
     args = parser.parse_args()
     import rclpy
     token = secrets.token_urlsafe(32) if args.pair else None
-    cache = Cache()
+    cache = RoverFeed()
     server = ThreadingHTTPServer(('127.0.0.1', args.port), handler(cache, token))
     rclpy.init(args=[])
     node = rclpy.create_node('karv2_mission_monitor', start_parameter_services=False)
     try:
+        cache.refresh(node)
+        node.create_timer(0.5, lambda: cache.refresh(node))
         subscribe(node, cache, args.camera)
         if token:
             print('Private pairing token for this process only:', token, flush=True)

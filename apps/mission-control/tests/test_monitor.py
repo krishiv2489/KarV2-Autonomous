@@ -104,6 +104,7 @@ class MonitorTest(unittest.TestCase):
             self.assertEqual(json.loads(request('/api/status',200))['mcu']['state'],'waiting')
             self.assertEqual(json.loads(request('/api/map',200))['state'],'waiting')
             request('/../bridge/monitor.py',404)
+            request('/app.js',404)
             request('/api/arm',404)
             request('/api/status',501,'POST')
             request('/api/status',403,headers={'Host':'unrelated.invalid'})

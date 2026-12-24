@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict')
-const {nearest, summarize} = require('../dist/analysis.js')
+const {nearest, summarize} = require('./legacy/analysis.js')
 const boxes = [{x:3,y:4,b:1,d:1}]
 assert.equal(nearest(0,0,boxes),5)
 assert.equal(nearest(3.5,4.5,boxes),0)

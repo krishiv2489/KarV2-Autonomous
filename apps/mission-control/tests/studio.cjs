@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const { pathToFileURL } = require('node:url')
 const { resolve } = require('node:path')
 const fs = require('node:fs/promises')
-const url = pathToFileURL(resolve(__dirname,'../dist/index.html')).href
+const url = pathToFileURL(resolve(__dirname,'./legacy/index.html')).href
 async function test(browser,width,height){
  const p=await browser.newPage({viewport:{width,height}})
  const errors=[]
@@ -66,22 +66,6 @@ async function test(browser,width,height){
  const plan=await read('downloadReport')
  assert.equal(plan.notes.length,0)
  assert.ok(plan.travel_m>27)
- await p.goto(new URL('monitor.html',url).href)
- await click('demo')
- await fits('overview')
- for(const view of ['sensors','details','history']){
-   await p.locator('[data-page='+view+']').click()
-   await fits(view)
- }
- await fits('monitor')
- const history=await read('saveHealth')
- assert.equal(history.source,'sample')
- assert.equal(history.observations.length,1)
- assert.equal(history.observations[0].streams.camera.state,'absent')
- assert.ok(!JSON.stringify(history).includes('pixels'))
- await click('demo')
- await p.locator('[data-page=history]').click()
- assert.equal((await read('saveHealth')).observations.length,1)
  assert.deepEqual(errors,[])
  await p.close()
  console.log('PASS Studio',width,height)

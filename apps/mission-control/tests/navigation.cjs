@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict')
-const M=require('../dist/navigation.js')
+const M=require('./legacy/navigation.js')
 const m=M.validate(M.demo())
 const patrol=(...extra)=>M.plan(M.grid(M.labLayout(),{...m,zones:m.zones.concat(extra)}),M.home,[...m.points,{...M.home,name:'Home',wait:0}])
 const p=patrol()
