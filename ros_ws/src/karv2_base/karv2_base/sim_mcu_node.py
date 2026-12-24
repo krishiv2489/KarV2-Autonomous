@@ -69,6 +69,7 @@ class KarV2SimMcuNode(Node):
         self._sample_seq = 0
         self._config_rev = 1
         self._config_gen = 1
+        self._persisted = not external_physics
         self._state = WheelState.STATE_DISARMED
         self._owner = WheelCommand.OWNER_NONE
         self._session_id = 0
@@ -86,10 +87,10 @@ class KarV2SimMcuNode(Node):
         self._counts_float = [0.0, 0.0, 0.0, 0.0]
         self._encoder_count = [0, 0, 0, 0]
         self._invert = list(p.motor_invert)
-        self._pid_kp = [0.35, 0.35, 0.35, 0.35]
-        self._pid_ki = [0.80, 0.80, 0.80, 0.80]
-        self._pid_kd = [0.0, 0.0, 0.0, 0.0]
-        self._pid_ff = [0.45, 0.45, 0.45, 0.45]
+        self._pid_kp = list(p.pid_kp)
+        self._pid_ki = list(p.pid_ki)
+        self._pid_kd = list(p.pid_kd)
+        self._pid_ff = list(p.pid_ff)
 
         # Publishers matching real ESP32 QoS
         self._ws_pub = self.create_publisher(WheelState, "/karv2/mcu/wheel_state", qos_profile_sensor_data)
@@ -189,9 +190,19 @@ class KarV2SimMcuNode(Node):
 
     def _on_config(self, req: McuConfig.Request, res: McuConfig.Response) -> McuConfig.Response:
         p = self._profile
+        if req.operation == McuConfig.Request.OP_RESET_DEFAULTS:
+            # Reset uses profile defaults and ignores payload values, just as on the MCU.
+            for field in ("encoder_ppr", "motor_invert", "pid_kp", "pid_ki", "pid_kd", "pid_ff"):
+                setattr(req, field, list(getattr(p, field)))
+            for field in ("max_duty_pct", "max_rpm", "watchdog_ms", "reversal_deadtime_ms", "stall_timeout_ms"):
+                setattr(req, field, getattr(p, field))
         with self._lock:
             if req.operation != McuConfig.Request.OP_READ:
-                if self._state != WheelState.STATE_DISARMED:
+                if req.operation not in (McuConfig.Request.OP_STAGE_RAM, McuConfig.Request.OP_COMMIT_NVS,
+                                         McuConfig.Request.OP_RESET_DEFAULTS):
+                    res.accepted = False
+                    res.reject_reason = McuConfig.Response.REJECT_INVALID_RANGE
+                elif self._state != WheelState.STATE_DISARMED:
                     res.accepted = False
                     res.reject_reason = McuConfig.Response.REJECT_MOTION_ACTIVE
                 elif req.expected_config_rev != self._config_rev:
@@ -201,6 +212,9 @@ class KarV2SimMcuNode(Node):
                           and 50 <= req.watchdog_ms <= p.watchdog_ms
                           and p.reversal_deadtime_ms <= req.reversal_deadtime_ms <= 1000
                           and req.stall_timeout_ms == p.stall_timeout_ms
+                          and all(0 <= v <= limit for gains, limit in (
+                              (req.pid_kp, 10), (req.pid_ki, 20), (req.pid_kd, 2), (req.pid_ff, 5))
+                                  for v in gains)
                           and all(bit in (0, 1) for bit in req.motor_invert)
                           and tuple(req.encoder_ppr) == p.encoder_ppr):
                     res.accepted = False
@@ -209,7 +223,9 @@ class KarV2SimMcuNode(Node):
                     self._deadtime_ms = req.reversal_deadtime_ms
                     self._stall_ms = req.stall_timeout_ms
                     self._config_rev += 1
-                    self._config_gen += 1
+                    if req.operation != McuConfig.Request.OP_STAGE_RAM:
+                        self._config_gen += 1
+                    self._persisted = req.operation != McuConfig.Request.OP_STAGE_RAM and not self._external_physics
                     self._ppr = [float(x) for x in req.encoder_ppr]
                     self._invert = [int(x) for x in req.motor_invert]
                     self._pid_kp = [float(x) for x in req.pid_kp]
@@ -227,7 +243,7 @@ class KarV2SimMcuNode(Node):
             res.request_id = req.request_id
             res.config_rev = self._config_rev
             res.config_generation = self._config_gen
-            res.persisted = not self._external_physics
+            res.persisted = self._persisted
             res.encoder_ppr = list(self._ppr)
             res.motor_invert = list(self._invert)
             res.pid_kp = list(self._pid_kp)
@@ -374,7 +390,7 @@ class KarV2SimMcuNode(Node):
             st.boot_id = self._boot_id
             st.config_rev = self._config_rev
             st.config_generation = self._config_gen
-            st.config_persisted = not self._external_physics
+            st.config_persisted = self._persisted
             st.ppr_calibrated = all(p >= 1.0 for p in self._ppr)
             st.motor_output_ready = self._ready()
             st.encoders_ready = st.motor_output_ready

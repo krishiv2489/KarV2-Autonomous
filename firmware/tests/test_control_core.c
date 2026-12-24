@@ -1221,8 +1221,16 @@ static void test_lease_never_extends_a_short_request(void)
     }
 }
 
+static void test_config_write_allowlist(void)
+{
+    for (int op = 0; op <= UINT8_MAX; ++op) {
+        assert(kv2_config_is_write((uint8_t)op) == (op >= 1 && op <= 3));
+    }
+}
+
 int main(void)
 {
+    test_config_write_allowlist();
     test_stop_survives_disarm_and_disconnect();
     test_lease_never_extends_a_short_request();
     test_config_crc_and_bounds();

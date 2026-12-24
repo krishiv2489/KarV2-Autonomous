@@ -316,6 +316,16 @@ static void on_config_service(const void *req_ptr, void *res_ptr)
     }
 
     lock_ctrl();
+    _Static_assert(karv2_interfaces__srv__McuConfig_Request__OP_STAGE_RAM == 1 &&
+                   karv2_interfaces__srv__McuConfig_Request__OP_COMMIT_NVS == 2 &&
+                   karv2_interfaces__srv__McuConfig_Request__OP_RESET_DEFAULTS == 3,
+                   "MCU configuration opcode mismatch");
+    if (!kv2_config_is_write(req->operation)) {
+        const Kv2Config snap = g_control.config;
+        unlock_ctrl();
+        fill_cfg_response(res, &snap, false, karv2_interfaces__srv__McuConfig_Response__REJECT_INVALID_RANGE, req->request_id);
+        return;
+    }
     if (g_config_busy) {
         const Kv2Config snap = g_control.config;
         unlock_ctrl();
