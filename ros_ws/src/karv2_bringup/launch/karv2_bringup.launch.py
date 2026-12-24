@@ -46,7 +46,6 @@ def generate_launch_description() -> LaunchDescription:
     camera_topic_arg = DeclareLaunchArgument("camera_topic", default_value="/camera/image_raw")
 
     mode = LaunchConfiguration("mode")
-    is_live = PythonExpression(["'", mode, "' != 'sim'"])
     run_agent = PythonExpression(
         ["'", mode, "' != 'sim' and '", LaunchConfiguration("launch_agent"), "'.lower() == 'true'"]
     )

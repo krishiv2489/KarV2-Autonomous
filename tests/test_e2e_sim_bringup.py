@@ -57,7 +57,7 @@ def main() -> int:
     rclpy.init()
     node = Node("karv2_e2e_sim_tester")
     tf_buffer = Buffer()
-    tf_listener = TransformListener(tf_buffer, node)
+    _tf_listener = TransformListener(tf_buffer, node)
 
     latest_sup: list[SupervisorStatus] = []
     latest_mis: list[MissionStatus] = []

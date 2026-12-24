@@ -21,7 +21,7 @@ def main():
     rclpy.init()
     node = rclpy.create_node("karv2_harmonic_probe")
     tf = Buffer()
-    listener = TransformListener(tf, node)
+    _listener = TransformListener(tf, node)
     seen = {}
     topics = {
         "/scan": LaserScan, "/imu/data_raw": Imu, "/wheel/odom": Odometry, "/joint_states": JointState,

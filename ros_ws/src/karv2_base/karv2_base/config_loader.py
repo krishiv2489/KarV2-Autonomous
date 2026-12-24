@@ -336,8 +336,8 @@ def validate_mission_profile(path: Path, *, require_approved_for_live: bool = Tr
     meta = raw["metadata"]
     if meta.get("schema_version") != 1:
         raise ProfileValidationError("Unsupported mission schema_version")
-    if require_approved_for_live and not bool(meta.get("approved", False)):
-        issues.append("mission_profile.metadata.approved is false (draft diagram coordinates not field-surveyed)")
+    if require_approved_for_live and meta.get("approved") is not True:
+        issues.append("mission_profile.metadata.approved is false or invalid (requires boolean true) (draft diagram coordinates not field-surveyed)")
     if require_approved_for_live and meta.get("origin") != "surveyed_field":
         issues.append(f"mission_profile.metadata.origin={meta.get('origin')!r} != 'surveyed_field'")
 
@@ -345,16 +345,43 @@ def validate_mission_profile(path: Path, *, require_approved_for_live: bool = Tr
     if require_approved_for_live:
         for key in ("start_trigger_mode", "prior_mapping_permitted", "stop_sign_trigger_mode", "scoring_and_boundary_faults"):
             val = rules.get(key)
-            if val is None or val == "unconfirmed":
+            if val is None or (isinstance(val, str) and val.strip().lower() in ("", "unconfirmed", "unknown")):
                 issues.append(f"rules_confirmation.{key} is unconfirmed")
+        if rules.get("start_trigger_mode") != "operator_local_arm":
+            issues.append("Only the operator_local_arm start trigger is implemented")
+        if rules.get("prior_mapping_permitted") is not True:
+            issues.append("The current live mission launch requires an approved prior map")
+        if rules.get("stop_sign_trigger_mode") not in ("surveyed_checkpoint", "camera_vision", "both"):
+            issues.append("Unsupported stop sign trigger mode")
         for dkey in ("dwell_nav_stop_s", "dwell_stop_action_s"):
             val = rules.get(dkey)
-            if val is None or not isinstance(val, (int, float)) or float(val) < 0.0:
+            if type(val) not in (int, float) or not math.isfinite(val) or val < 0.0:
                 issues.append(f"rules_confirmation.{dkey} is null/unconfirmed")
 
     checkpoints = raw.get("checkpoints")
     if not isinstance(checkpoints, list) or len(checkpoints) == 0:
         raise ProfileValidationError("Mission profile must define >= 1 checkpoint")
+    if require_approved_for_live:
+        def positive(value):
+            return type(value) in (int, float) and math.isfinite(value) and value > 0
+
+        for section, keys in (
+            ("field", ("active_width_m", "active_height_m", "geofence_margin_m")),
+            ("limits", ("mission_total_timeout_s", "stationary_verify_s", "stationary_vel_threshold_mps",
+                        "stationary_wz_threshold_rad_s", "pose_cov_xy_max_m2", "pose_cov_yaw_max_rad2")),
+        ):
+            for key in keys:
+                if not positive(raw[section].get(key)):
+                    issues.append(f"Invalid {section}.{key}")
+        for cp in checkpoints:
+            if not isinstance(cp, dict) or any(type(cp.get(k)) not in (float, int) or not math.isfinite(cp[k])
+                                               for k in ("x_m", "y_m", "yaw_rad")):
+                issues.append("Invalid checkpoint coordinates")
+                break
+            if any(not positive(cp.get(k, 1))
+                   for k in ("timeout_s", "xy_tolerance_m", "yaw_tolerance_rad")):
+                issues.append("Invalid checkpoint timeout or tolerance")
+                break
     return raw, issues
 
 
