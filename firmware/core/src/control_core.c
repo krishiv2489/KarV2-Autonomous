@@ -697,8 +697,14 @@ void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_
 
     /* Acquisition and control use the same MCU monotonic time base. */
     const uint64_t sample_ms = sensor_in->stamp_us / 1000ULL;
-    const bool fresh = sensor_in->stamp_us != 0 && sample_ms <= now_ms &&
+    const uint64_t previous_stamp = core->last_encoder_stamp_us;
+    const bool fresh = sensor_in->stamp_us != 0 && sensor_in->stamp_us >= previous_stamp &&
+                       sample_ms <= now_ms &&
                        now_ms - sample_ms < core->config.watchdog_ms;
+
+    if (fresh) {
+        core->last_encoder_stamp_us = sensor_in->stamp_us;
+    }
 
     /* Check the output held since the previous tick, even on completion. */
     for (int i = 0; i < KV2_WHEEL_COUNT; ++i) {
@@ -706,7 +712,10 @@ void kv2_control_tick(Kv2ControlCore *core, const Kv2ControlSensorInput *sensor_
             continue;
         }
         const int64_t count = sensor_in->encoder_count[i];
-        if (!fresh || !sensor_in->encoder_valid[i] || count < core->stall_last_progress_count[i]) {
+        /* The control task can run twice on one immutable snapshot. A count
+         * change on the same acquisition cannot prove encoder progress. */
+        if (!fresh || !sensor_in->encoder_valid[i] || count < core->stall_last_progress_count[i] ||
+            (sensor_in->stamp_us == previous_stamp && count != core->stall_last_progress_count[i])) {
             kv2_control_latch_fault(core, KV2_FAULT_ENCODER_HW, now_ms);
             return;
         }

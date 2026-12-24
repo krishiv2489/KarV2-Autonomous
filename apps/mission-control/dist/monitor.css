@@ -67,3 +67,8 @@ footer{line-height:1.55}
  #pair input{display:block;width:100%;margin:6px 0}#pair label{width:100%}
  #traceKey{gap:8px}#traceKey span{font-size:13px}
 }
+
+.source{display:flex;flex-wrap:wrap;gap:8px 26px;margin:15px 0;color:#aebdd0;font-size:14px}
+.source b{font:14px monospace;color:#edf4fd;overflow-wrap:anywhere}
+.source b[data-pending=true]{color:#ffbe71}
+#log:focus-visible{outline-offset:3px}
