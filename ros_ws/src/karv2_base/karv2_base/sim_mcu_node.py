@@ -75,6 +75,8 @@ class KarV2SimMcuNode(Node):
         self._last_seq = 0
         self._last_cmd_ms = 0
         self._watchdog_ms = p.watchdog_ms
+        self._lease_ms = self._watchdog_ms
+        self._faults = 0
         self._max_duty = p.max_duty_pct
         self._deadtime_ms = p.reversal_deadtime_ms
         self._stall_ms = p.stall_timeout_ms
@@ -123,7 +125,8 @@ class KarV2SimMcuNode(Node):
                                 mcu_duty=self._max_duty, mcu_rpm=self._max_rpm)
             if self._state in {WheelState.STATE_FAULT, WheelState.STATE_STOP_LATCHED}:
                 res.accepted = False
-                res.reject_reason = McuArm.Response.REJECT_STOP_LATCHED
+                res.reject_reason = (McuArm.Response.REJECT_FAULT_ACTIVE if self._faults
+                                     else McuArm.Response.REJECT_STOP_LATCHED)
             elif self._state != WheelState.STATE_DISARMED:
                 res.accepted = False
                 res.reject_reason = McuArm.Response.REJECT_ALREADY_ARMED
@@ -133,6 +136,11 @@ class KarV2SimMcuNode(Node):
             elif not self._ready():
                 res.accepted = False
                 res.reject_reason = McuArm.Response.REJECT_MOTOR_HW_NOT_READY
+            elif (req.mode not in (McuArm.Request.MODE_ARM_IDLE, McuArm.Request.MODE_ARM_BENCH_DUTY,
+                                   McuArm.Request.MODE_ARM_AUTONOMY_RPM)
+                  or not req.session_id or not 1 <= req.owner_id <= WheelCommand.OWNER_CALIBRATION):
+                res.accepted = False
+                res.reject_reason = McuArm.Response.REJECT_INVALID_LIMITS
             elif limits is None or (req.mode == McuArm.Request.MODE_ARM_AUTONOMY_RPM
                                     and not supports_session(self._profile.motion, *limits)):
                 res.accepted = False
@@ -147,6 +155,7 @@ class KarV2SimMcuNode(Node):
                 self._owner = int(req.owner_id)
                 self._session_id = int(req.session_id)
                 self._last_seq = 0
+                self._lease_ms = self._watchdog_ms
                 self._last_cmd_ms = int(self._now_us() // 1000)
                 res.accepted = True
                 res.reject_reason = McuArm.Response.REJECT_NONE
@@ -164,16 +173,17 @@ class KarV2SimMcuNode(Node):
             self._owner = WheelCommand.OWNER_NONE
             self._target_rpm = [0.0, 0.0, 0.0, 0.0]
             self._actual_rpm = [0.0, 0.0, 0.0, 0.0]
-            if req.clear_latch_and_fault:
+            if req.latch_stop:
+                self._state = WheelState.STATE_FAULT if self._faults else WheelState.STATE_STOP_LATCHED
+            elif req.clear_latch_and_fault:
+                self._faults = 0
                 self._state = WheelState.STATE_DISARMED
-            elif req.latch_stop:
-                self._state = WheelState.STATE_STOP_LATCHED
-            else:
+            elif self._state not in (WheelState.STATE_FAULT, WheelState.STATE_STOP_LATCHED):
                 self._state = WheelState.STATE_DISARMED
-            res.accepted = True
+            res.accepted = not (req.latch_stop and req.clear_latch_and_fault)
             res.state = self._state
             res.request_id = req.request_id
-            res.fault_flags = 0
+            res.fault_flags = self._faults
             res.boot_id = self._boot_id
         return res
 
@@ -241,7 +251,8 @@ class KarV2SimMcuNode(Node):
     def _on_cmd(self, msg: WheelCommand) -> None:
         with self._lock:
             if msg.mode == WheelCommand.MODE_STOP_LATCH:
-                self._state = WheelState.STATE_STOP_LATCHED
+                self._state = WheelState.STATE_FAULT if self._faults else WheelState.STATE_STOP_LATCHED
+                self._owner = WheelCommand.OWNER_NONE
                 self._session_id = 0
                 self._target_rpm = [0.0, 0.0, 0.0, 0.0]
                 return
@@ -249,7 +260,15 @@ class KarV2SimMcuNode(Node):
                 return
             now_ms = self._now_us() // 1000
             if (msg.session_id != self._session_id or msg.seq <= self._last_seq
-                    or msg.owner_id != self._owner or now_ms - self._last_cmd_ms >= self._watchdog_ms):
+                    or msg.owner_id != self._owner or not self._session_id):
+                return
+            if msg.mode == WheelCommand.MODE_DISARM_NEUTRAL:
+                self._owner = WheelCommand.OWNER_NONE
+                self._session_id = 0
+                self._target_rpm = [0.0] * 4
+                self._state = WheelState.STATE_DISARMED
+                return
+            if msg.lease_ms < 50 or not 0 <= now_ms - self._last_cmd_ms < self._lease_ms:
                 return
             if msg.mode == WheelCommand.MODE_BENCH_DUTY:
                 if self._arm_mode != McuArm.Request.MODE_ARM_BENCH_DUTY or any(
@@ -257,11 +276,12 @@ class KarV2SimMcuNode(Node):
                     return
             elif msg.mode == WheelCommand.MODE_VELOCITY_RPM:
                 if self._arm_mode != McuArm.Request.MODE_ARM_AUTONOMY_RPM or any(
-                        r != 0 and not self._profile.motion.forward[i].low <= abs(r) <= self._session_rpm
+                        r != 0 and not (self._profile.motion.forward if r > 0 else self._profile.motion.reverse)[i].low <= abs(r) <= self._session_rpm
                         for i, r in enumerate(msg.target_rpm)):
                     return
             else:
                 return
+            self._lease_ms = min(msg.lease_ms, self._watchdog_ms)
             self._last_seq = int(msg.seq)
             self._last_cmd_ms = now_ms
             if msg.mode == WheelCommand.MODE_VELOCITY_RPM:
@@ -281,8 +301,10 @@ class KarV2SimMcuNode(Node):
         with self._lock:
             self._sample_seq += 1
             if self._state in {WheelState.STATE_ARMED_IDLE, WheelState.STATE_ACTIVE_DUTY, WheelState.STATE_ACTIVE_RPM}:
-                if now_ms - self._last_cmd_ms >= self._watchdog_ms:
-                    self._state = WheelState.STATE_DISARMED
+                if now_ms - self._last_cmd_ms >= self._lease_ms:
+                    self._faults |= McuStatus.FAULT_WATCHDOG
+                    self._owner = WheelCommand.OWNER_NONE
+                    self._state = WheelState.STATE_FAULT
                     self._session_id = 0
                     self._target_rpm = [0.0, 0.0, 0.0, 0.0]
 
@@ -326,7 +348,7 @@ class KarV2SimMcuNode(Node):
         ws.config_rev = self._config_rev
         ws.state = self._state
         ws.owner_id = self._owner
-        ws.fault_flags = 0
+        ws.fault_flags = self._faults
         ws.encoder_valid = [1, 1, 1, 1]
         ws.encoder_count = list(self._encoder_count)
         feedback = [simulated_feedback(t, r) for t, r in zip(self._target_rpm, self._actual_rpm)]
@@ -359,6 +381,7 @@ class KarV2SimMcuNode(Node):
             st.imu_ready = st.motor_output_ready
             st.imu_identity = 0 if self._external_physics else 0x70
             st.imu_address = 0 if self._external_physics else 0x68
+            st.fault_flags = self._faults
             st.state = self._state
             st.owner_id = self._owner
             st.session_id = self._session_id

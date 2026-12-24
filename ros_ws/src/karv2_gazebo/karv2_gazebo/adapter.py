@@ -81,7 +81,7 @@ class GazeboMCU(KarV2SimMcuNode):
         now = self._now_us() // 1000
         active = self._state in (WheelState.STATE_ARMED_IDLE, WheelState.STATE_ACTIVE_DUTY,
                                  WheelState.STATE_ACTIVE_RPM)
-        failed = active and expired(now, self._last_cmd_ms, self._watchdog_ms, self._inputs())
+        failed = active and expired(now, self._last_cmd_ms, self._lease_ms, self._inputs())
         zeros = [0.0] * 4
         output = self._drive.step(now, self._target_rpm if active and not failed else zeros,
                                   self._encoder_count, self._deadtime_ms, self._stall_ms)

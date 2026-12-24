@@ -141,6 +141,14 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
             assert direct.result().reject_reason == McuArm.Response.REJECT_INVALID_LIMITS
             assert direct.result().state == WheelState.STATE_DISARMED
             assert direct.result().active_session_id == 0
+        for session, owner, mode in [(0, 2, 2), (123, 0, 2), (123, 2, 99)]:
+            bad = sim_arm_cli.call_async(McuArm.Request(
+                mode=mode, owner_id=owner, expected_config_rev=base._synced_config_rev, session_id=session))
+            deadline = time.monotonic() + 2
+            while not bad.done() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert bad.done() and not bad.result().accepted
+            assert bad.result().reject_reason == McuArm.Response.REJECT_INVALID_LIMITS
         arm_req = SupervisorArm.Request(
             action=SupervisorArm.Request.ACTION_ARM_AUTONOMY_RPM,
             owner_id=WheelCommand.OWNER_AUTONOMY,
@@ -240,6 +248,14 @@ def test_sim_mcu_and_base_supervisor_end_to_end() -> None:
         assert sup_msgs[-1].armed is False
         assert sup_msgs[-1].mcu_state == WheelState.STATE_STOP_LATCHED
         assert math.isclose(sup_msgs[-1].actual_vx_mps, 0.0, abs_tol=0.03)
+        disarm = arm_cli.call_async(SupervisorArm.Request(action=SupervisorArm.Request.ACTION_DISARM))
+        deadline = time.monotonic() + 2
+        while not disarm.done() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert disarm.done() and disarm.result().mcu_state == WheelState.STATE_STOP_LATCHED
+        from karv2_base.base_supervisor_node import arm_rejection_gate
+        assert arm_rejection_gate(McuArm.Response.REJECT_STOP_LATCHED) == SupervisorStatus.GATE_REASON_STOP_LATCHED
+        assert arm_rejection_gate(McuArm.Response.REJECT_INVALID_LIMITS) == SupervisorStatus.GATE_REASON_INVALID_LIMITS
     finally:
         finished.set()
         spin_thread.join(timeout=2.0)
