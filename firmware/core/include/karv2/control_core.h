@@ -136,6 +136,7 @@ typedef struct {
     uint32_t session_id;
     uint32_t last_seq;
     uint64_t last_cmd_ms;
+    uint64_t last_encoder_stamp_us;
     uint16_t effective_lease_ms;
     int16_t session_max_duty_pct;
     float session_max_rpm;

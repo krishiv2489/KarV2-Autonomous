@@ -113,6 +113,12 @@ el('saveHealth').onclick=()=>{
 let lastMap
 function render(rows,status){
  snapshot=rows
+ const controller=rows?.mcu?.data
+ el('evidence').hidden=!controller
+ el('boot').textContent=controller?.boot??'—'
+ el('age').textContent=controller&&Number.isFinite(rows.mcu.age)?rows.mcu.age.toFixed(2)+' s ago':'—'
+ el('ppr').textContent=controller?.calibrated==null?'Unknown':controller.calibrated?'Reported calibrated':'Uncalibrated'
+ el('ppr').dataset.pending=String(controller?.calibrated===false)
  instruments.observe(rows)
  updateHistory(rows)
  el('save').disabled=!rows
@@ -125,7 +131,7 @@ function render(rows,status){
   tag.dataset.state=state
   tag.title=row?.topic||''
   if(row?.receipt_hz!=null)tag.textContent+=' · '+row.receipt_hz+' Hz'
-  const detail=key==='supervisor'&&data?' · '+data.gate+' · '+data.faults+' · armed '+data.armed:key==='mcu'&&data?' · faults '+data.faults:''
+  const detail=key==='supervisor'&&data?' · '+data.gate+' · '+data.faults+' · armed '+data.armed:key==='mcu'&&data?' · boot '+data.boot+' · faults '+data.faults:''
   if(previous[key]!==state+detail){log(key+' · '+state+detail);previous[key]=state+detail}
   if(key==='camera')showCamera(data)
   else if(key==='map'){

@@ -24,8 +24,8 @@ class Graph:
         return self.publishers if topic == TOPICS['mcu'][0] else []
 
 
-def status(boot=123):
-    return Msg(boot_id=boot, fault_flags=0, max_duty_pct=35, max_rpm=12.,
+def status(boot=123, stamp=100):
+    return Msg(boot_id=boot, mcu_stamp_us=stamp, fault_flags=0, max_duty_pct=35, max_rpm=12.,
                ppr_calibrated=False, watchdog_ms=300, physical_inhibit=0,
                wheel_test_last_result=0, imu_identity=112, imu_address=104)
 
@@ -51,6 +51,32 @@ class RoverFeedTest(unittest.TestCase):
         self.feed.refresh(self.graph)
         self.t += 1
         self.hidden('waiting')
+
+    def test_replayed_status_never_renews_readings(self):
+        self.feed.receive('mcu', status())
+        self.t += 1.2
+        self.feed.refresh(self.graph)
+        for stamp in (0, 99, 100):
+            self.feed.receive('mcu', status(stamp=stamp))
+        self.t += 1.0
+        self.hidden('waiting')
+        self.feed.receive('mcu', status(stamp=101))
+        self.assertEqual(self.feed.snapshot()['mcu']['source'], 'karv2_mcu')
+
+    def test_late_boot_packets_and_frozen_imu(self):
+        self.feed.receive('mcu', status())
+        imu = Msg(boot_id=123, valid=True, mcu_stamp_us=300, gyro_rad_s=[0,0,0],
+                  accel_m_s2=[0,0,9.8], temperature_c=25)
+        self.feed.receive('imu', imu)
+        self.t += 1.1
+        self.feed.receive('imu', imu)
+        self.assertEqual(self.feed.snapshot()['imu']['state'], 'stale')
+        self.feed.receive('mcu', status(boot=124, stamp=1))
+        self.feed.receive('mcu', status(boot=123, stamp=102))
+        self.feed.receive('imu', imu)
+        rows = self.feed.snapshot()
+        self.assertEqual(rows['mcu']['data']['boot'], '124')
+        self.assertEqual(rows['imu']['state'], 'waiting')
 
     def test_graph_silence(self):
         self.feed.receive('mcu', status())

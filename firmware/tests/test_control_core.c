@@ -1263,8 +1263,35 @@ static void test_stop_sequences_and_fault_combinations(void)
     }
 }
 
+static void test_encoder_progress_requires_new_sample(void)
+{
+    Kv2Config cfg;
+    make_low_speed_cfg(&cfg);
+    for (int scenario = 0; scenario < 3; ++scenario) {
+        Kv2ControlCore core;
+        kv2_control_init(&core, &cfg, true);
+        Kv2ControlSensorInput in = released_input();
+        assert(kv2_control_wheel_test(&core, 1, KV2_TEST_MODE_DUTY,
+                                      35, 0, 2000, 42, false, 100) == KV2_TEST_REJECT_NONE);
+        kv2_control_tick(&core, &in, 100);
+        kv2_control_tick(&core, &in, 110);  /* It is normal to reuse an unchanged sample. */
+        assert(core.applied_duty_pct[0] > 0);
+        in.encoder_count[0]++;
+        if (scenario == 1) in.stamp_us--;
+        if (scenario == 2) in.stamp_us += 10000;
+        kv2_control_tick(&core, &in, 120);
+        if (scenario == 2) {
+            assert(core.applied_duty_pct[0] > 0 && !core.stall_startup[0]);
+        } else {
+            assert(core.fault_flags & KV2_FAULT_ENCODER_HW);
+            assert(kv2_control_all_zero_applied(&core));
+        }
+    }
+}
+
 int main(void)
 {
+    test_encoder_progress_requires_new_sample();
     test_stop_sequences_and_fault_combinations();
     test_config_write_allowlist();
     test_stop_survives_disarm_and_disconnect();

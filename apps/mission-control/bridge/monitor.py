@@ -314,6 +314,9 @@ class RoverFeed:
         self.lock = threading.Lock()
         self.source = 'waiting'
         self.checked = float('-inf')
+        self.controller = None
+        self.retired = deque(maxlen=16)
+        self.last_stamp = {}
         self.cache = Cache(clock)
 
     def refresh(self, node):
@@ -337,6 +340,21 @@ class RoverFeed:
                 self.source = 'blocked'
                 self.cache = Cache(self.clock)
                 return
+            if key in MCU_STREAMS:
+                if key == 'mcu' and msg.boot_id != self.controller:
+                    if msg.boot_id in self.retired or not msg.mcu_stamp_us:
+                        return
+                    if self.controller is not None:
+                        self.retired.append(self.controller)
+                        self.cache = Cache(self.clock)
+                    self.controller = msg.boot_id
+                    self.last_stamp.clear()
+                if msg.boot_id != self.controller:
+                    return
+                stream = (key, msg.sensor if key == 'raw_range' else None)
+                if msg.mcu_stamp_us <= self.last_stamp.get(stream, 0):
+                    return
+                self.last_stamp[stream] = msg.mcu_stamp_us
             self.cache.receive(key, msg)
 
     def snapshot(self, include_map=False):

@@ -18,14 +18,14 @@ cache.refresh(graph)
 cache.receive('mcu',status())
 cache.receive('tof',Msg(header=Msg(frame_id='tof_link'),radiation_type=1,range=.45,
                           min_range=.03,max_range=2.,field_of_view=.4))
-cache.receive('imu', Msg(boot_id=123,valid=True,gyro_rad_s=[0.,0.,0.],accel_m_s2=[0.,0.,9.8],temperature_c=21.))
+cache.receive('imu', Msg(boot_id=123,mcu_stamp_us=100,valid=True,gyro_rad_s=[0.,0.,0.],accel_m_s2=[0.,0.,9.8],temperature_c=21.))
 with ThreadingHTTPServer(('127.0.0.1',8765),handler(cache,'X'*43)) as http:
     threading.Thread(target=http.serve_forever,daemon=True).start()
     print('ready')
     sys.stdin.readline()
     now[0]+=1.2
     cache.refresh(graph)
-    cache.receive('mcu',status())
+    cache.receive('mcu',status(stamp=200))
     sys.stdin.readline()
     graph.clock=1
     cache.refresh(graph)
@@ -60,10 +60,15 @@ with ThreadingHTTPServer(('127.0.0.1',8765),handler(cache,'X'*43)) as http:
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),page+' '+width)
    }
   }
+  await p.focus('#log')
+  assert.equal(await p.evaluate(()=>document.activeElement.id),'log')
+  assert.ok(await p.isHidden('#evidence'))
   await p.fill('#secret','X'.repeat(43))
   await p.click('#connect')
   await p.locator('[data-page=sensors]').click()
   await p.waitForFunction(()=>document.querySelector('#proximity').innerText.includes('0.450'))
+  assert.equal(await p.innerText('#boot'),'123')
+  assert.equal(await p.innerText('#ppr'),'Uncalibrated')
   assert.equal(await p.inputValue('#secret'),'')
   assert.ok(!p.url().includes('X'.repeat(43)))
   server.stdin.write('age\n')
@@ -72,6 +77,7 @@ with ThreadingHTTPServer(('127.0.0.1',8765),handler(cache,'X'*43)) as http:
   server.stdin.write('block\n')
   await p.waitForFunction(()=>document.querySelector('#connection').innerText.includes('Source rejected'))
   assert.ok(await p.isDisabled('#save'))
+  assert.ok(await p.isHidden('#evidence'))
   assert.equal(await p.getAttribute('#mcuState','data-state'),'offline')
   await p.click('#disconnect')
   assert.equal(await p.getAttribute('#tofState','data-state'),'offline')

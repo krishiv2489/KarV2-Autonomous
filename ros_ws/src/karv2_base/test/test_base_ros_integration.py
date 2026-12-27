@@ -333,3 +333,35 @@ def test_isolated_optional_range_topics():
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
+
+
+def test_reboot_and_delayed_packets_do_not_restore_freshness():
+    if os.environ.get("ROS_DOMAIN_ID") != "94" or os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") != "LOCALHOST":
+        pytest.skip("Requires the isolated localhost simulation domain")
+    from karv2_interfaces.msg import McuStatus, ImuRaw
+
+    rclpy.init()
+    base = KarV2BaseSupervisorNode(parameter_overrides=[
+        rclpy.parameter.Parameter("sim_mode", rclpy.Parameter.Type.BOOL, True)])
+    try:
+        boot = 0x51A00001
+        base._on_mcu_status(McuStatus(boot_id=boot, mcu_stamp_us=1000, config_rev=1))
+        receipt = base._last_status_mono
+        base._on_mcu_status(McuStatus(boot_id=boot, mcu_stamp_us=900, config_rev=2))
+        assert base._last_status.config_rev == 1 and base._last_status_mono == receipt
+        base._on_wheel_state(WheelState(boot_id=boot, mcu_stamp_us=1100, config_rev=1))
+        assert base._last_wheel_mono is not None
+        epoch = base._stop_epoch
+        base._on_mcu_status(McuStatus(boot_id=0xB5000001, mcu_stamp_us=1, config_rev=1))
+        assert base._stop_epoch > epoch and base._last_wheel_mono is None
+        base._on_mcu_status(McuStatus(boot_id=boot, mcu_stamp_us=1300, config_rev=1))
+        assert base._last_status.boot_id == 0xB5000001
+        base._on_wheel_state(WheelState(boot_id=boot, mcu_stamp_us=1200, config_rev=1))
+        base._on_imu_raw(ImuRaw(boot_id=boot, mcu_stamp_us=1200, valid=True))
+        assert base._last_wheel_mono is None and base._last_imu_mono is None
+        assert not base._armed_by_supervisor
+        base._on_scan(LaserScan())
+        assert base._last_scan_mono is None
+    finally:
+        base.destroy_node()
+        rclpy.shutdown()

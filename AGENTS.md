@@ -16,3 +16,12 @@
 5. **Toolchain Isolation**:
    - Build ESP32 firmware with ESP-IDF 5.5 (never IDF 6.1) in a clean shell with `ROS_DISTRO` / `AMENT_PREFIX_PATH` unset.
    - Build ROS 2 Jazzy workspace in a clean ROS 2 Jazzy environment (`colcon build --parallel-workers 2` on 4 GB Pi 5).
+
+## Required workflow for every KarV2 task
+
+Run `python3 scripts/stacks.py begin` from the root before planning or editing.
+Apply all four stacks using [.agents/skills/karv2-stacks/SKILL.md](.agents/skills/karv2-stacks/SKILL.md).
+Run `python3 scripts/stacks.py finish` before handoff and include the starting
+commit with `--base` if you committed changes. Report missing checks explicitly.
+The project workflow applies to development only. Keep all third-party agent
+tools outside firmware builds, ROS launch, the Pi runtime and Mission Control.

@@ -1,0 +1,26 @@
+name: KarV2 development stacks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  workflow:
+    name: P-Stack, N-Stack, B-Stack and G-Stack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Install pinned references and load the four task checks
+        run: python3 scripts/stacks.py begin
+      - name: Test the installer and project rules
+        run: python3 -m unittest discover -s tests -p test_agent_stacks.py -v
+      - name: Check the merge diff and reload the review guidance
+        run: python3 scripts/stacks.py finish --base HEAD^
